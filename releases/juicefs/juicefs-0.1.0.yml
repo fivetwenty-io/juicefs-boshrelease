@@ -1,0 +1,45 @@
+name: juicefs
+version: 0.1.0
+commit_hash: acc10b4
+uncommitted_changes: false
+jobs:
+- name: juicefs-gateway
+  version: 2c3992d65d654ab044ac20c9d414593747cceb5487c751985915b2e27928cb3b
+  fingerprint: 2c3992d65d654ab044ac20c9d414593747cceb5487c751985915b2e27928cb3b
+  sha1: sha256:7f5c7396c1e0ab79e4105b231492fd0812d4ca1fe34c4192a02cb16bc9f3455f
+  packages:
+  - juicefs
+- name: juicefs-mount
+  version: 5edd7bb4801d5a911c07f3dbd74a6396f24be1a32f32043cc7fb7f96d495919d
+  fingerprint: 5edd7bb4801d5a911c07f3dbd74a6396f24be1a32f32043cc7fb7f96d495919d
+  sha1: sha256:6e8831128e800805d53b0f53ae8ffc988a5b111b02d00fabca34f26ac57e0606
+  packages:
+  - juicefs
+- name: juicefs-volume
+  version: d9b4477418a87c49d792b601ab1004cd8e96007307504b53086768159f3ed50c
+  fingerprint: d9b4477418a87c49d792b601ab1004cd8e96007307504b53086768159f3ed50c
+  sha1: sha256:1ce628fe1d6d6e3b62a8a7f2e633a845781ce71917ef6b8fb0745904f1c21bca
+  packages:
+  - juicefs
+- name: juicefs-webdav
+  version: e5c0a7fcf87bdf97393cf24861bd8be2bddb64dbb3e3b82e59bf6c72f97cd2c3
+  fingerprint: e5c0a7fcf87bdf97393cf24861bd8be2bddb64dbb3e3b82e59bf6c72f97cd2c3
+  sha1: sha256:c4fd64ae7f1f8bc6cc4f23c62f727b58ec0b3bae1f94397c673ca6251d3a0566
+  packages:
+  - juicefs
+- name: smoke-tests
+  version: bf8b56159305105393a7a4261f794649ed10d610bf439d671bfcf62a900bbd9d
+  fingerprint: bf8b56159305105393a7a4261f794649ed10d610bf439d671bfcf62a900bbd9d
+  sha1: sha256:6bdeb68595c320a8ea7a16fe4865260433f8e0ee22b39ce071324cf5f72e8f07
+  packages: []
+packages:
+- name: juicefs
+  version: ec72168456119601ed83ffe9f8f9437991ff8bcb6cf9d285f753e75e6b0a61df
+  fingerprint: ec72168456119601ed83ffe9f8f9437991ff8bcb6cf9d285f753e75e6b0a61df
+  sha1: sha256:c1a45cf8258b8485bba2bc1f2d2f700216e7867232b448b96d696482a75f2cb0
+  dependencies: []
+license:
+  version: bf5cbc0e10500943ba211c0b2733ceecc1e2350e277b153b2239ef5de1a13229
+  fingerprint: bf5cbc0e10500943ba211c0b2733ceecc1e2350e277b153b2239ef5de1a13229
+  sha1: sha256:0d205d550162f040c2ea5a44543e86c162dc358fae95f0ad307ca02a885e1a3c
+no_compression: false

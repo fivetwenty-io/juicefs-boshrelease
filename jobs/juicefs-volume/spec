@@ -1,0 +1,168 @@
+---
+name: juicefs-volume
+
+description: |
+  Creates and maintains a JuiceFS Community Edition volume.  JuiceFS has no
+  server process, so this job runs no process.  Its pre-start script formats
+  the volume with `juicefs format --no-update`, which is safe to repeat and
+  leaves an existing volume alone, and then applies the settings that can
+  change later with `juicefs config`.  It is the only job that needs the
+  object store credentials, because format stores them in the metadata
+  engine and every other client reads them from there.
+
+  The job provides the juicefs link, which carries the volume name, the
+  metadata URL, and the metadata password to the gateway, webdav, mount, and
+  smoke-tests jobs.
+
+packages:
+  - juicefs
+
+templates:
+  bin/pre-start.erb:        bin/pre-start
+  config/env.sh.erb:        config/env.sh
+  config/encrypt-rsa.pem.erb: config/encrypt-rsa.pem
+  tls/ca.crt.erb:           tls/ca.crt
+
+provides:
+  - name: juicefs
+    type: juicefs
+    properties:
+      - juicefs.volume_name
+      - juicefs.meta_url
+      - juicefs.meta_password
+      - juicefs.ca
+      - juicefs.encryption.passphrase
+
+properties:
+  juicefs.volume_name:
+    description: |
+      Name of the volume.  Upstream accepts 3 to 63 characters, made of
+      lowercase letters, digits, and hyphens, and the name must start and end
+      with a letter or digit.  The S3 gateway uses it as the bucket name.
+      Required.
+    example: ocfp-files
+
+  juicefs.meta_url:
+    description: |
+      Metadata engine URL.  It must not contain a password, because the URL
+      appears on process command lines.  Set juicefs.meta_password instead.
+      For PostgreSQL and MySQL the URL still needs a user name before the @
+      sign, because upstream inserts the password after it.  Template
+      rendering fails when the URL carries a password.  Required.
+    example: postgres://juicefs@10.0.0.5:5432/juicefs?sslmode=disable
+
+  juicefs.meta_password:
+    description: |
+      Password for the metadata engine.  It reaches JuiceFS as META_PASSWORD
+      in the rendered environment file, and as REDIS_PASSWORD too when the
+      URL is a Redis URL.  Leave it empty for an engine without a password.
+    default: ""
+
+  juicefs.ca:
+    description: |
+      PEM-encoded CA certificate that signed the object store certificate.
+      When it is set, pre-start builds a bundle that holds the stemcell trust
+      store and this CA, and points SSL_CERT_FILE at it.  Leave it empty for
+      a plaintext endpoint or a publicly trusted certificate.
+    default: ""
+
+  juicefs.storage:
+    description: |
+      Object store type for `juicefs format --storage`, for example s3, which
+      also serves RustFS and MinIO, or file for a local test volume.
+    default: s3
+
+  juicefs.bucket:
+    description: |
+      Bucket URL for `juicefs format --bucket`.  For an S3-compatible store
+      this is https://ENDPOINT/BUCKET or https://BUCKET.ENDPOINT.  JuiceFS
+      creates the bucket when it does not exist.  Required.
+    example: https://10.0.0.10:9000/juicefs
+
+  juicefs.access_key:
+    description: |
+      Object store access key.  It reaches JuiceFS as ACCESS_KEY in the
+      rendered environment file.  Leave it empty for storage types that need
+      none, such as file.
+    default: ""
+
+  juicefs.secret_key:
+    description: |
+      Object store secret key.  It reaches JuiceFS as SECRET_KEY in the
+      rendered environment file.  Leave it empty for storage types that need
+      none, such as file.
+    default: ""
+
+  juicefs.block_size:
+    description: |
+      Block size in KiB.  Format applies it once, and later deploys cannot
+      change it.
+    default: 4096
+
+  juicefs.compress:
+    description: |
+      Compression algorithm, one of none, lz4, or zstd.  Format applies it
+      once, and later deploys cannot change it.
+    default: none
+
+  juicefs.hash_prefix:
+    description: |
+      Add a hash prefix to object names, which spreads load on stores that
+      shard by key prefix.  Format applies it once.
+    default: false
+
+  juicefs.trash_days:
+    description: |
+      Days that removed files stay in the trash.  Zero disables the trash.
+      Every start applies this value with `juicefs config`.
+    default: 1
+
+  juicefs.capacity:
+    description: |
+      Hard capacity quota in GiB.  Zero means no quota.  Every start applies
+      this value with `juicefs config`.
+    default: 0
+
+  juicefs.inodes:
+    description: |
+      Hard quota on the number of files and directories.  Zero means no
+      quota.  Every start applies this value with `juicefs config`.
+    default: 0
+
+  juicefs.upload_limit:
+    description: |
+      Default upload bandwidth limit for each client in Mbps.  Zero means no
+      limit.  Every start applies this value with `juicefs config`.
+    default: 0
+
+  juicefs.download_limit:
+    description: |
+      Default download bandwidth limit for each client in Mbps.  Zero means
+      no limit.  Every start applies this value with `juicefs config`.
+    default: 0
+
+  juicefs.encryption.rsa_key:
+    description: |
+      PEM-encoded RSA private key for encryption at rest.  When it is set,
+      format stores the key in the metadata engine and encrypts every block.
+      Encryption can only be chosen when the volume is first formatted.
+      Without the passphrase, which every client needs, the data is
+      unrecoverable.  Leave it empty for no encryption.
+    default: ""
+
+  juicefs.encryption.passphrase:
+    description: |
+      Passphrase of the RSA key.  It reaches JuiceFS as JFS_RSA_PASSPHRASE
+      in the rendered environment file.  Every client of an encrypted volume
+      needs it, and the link carries it to them.
+    default: ""
+
+  juicefs.encryption.algo:
+    description: Encryption algorithm, aes256gcm-rsa or chacha20-rsa.
+    default: aes256gcm-rsa
+
+  juicefs.format_options:
+    description: |
+      Extra arguments for `juicefs format`, one list entry per word.  They
+      appear on the command line, so they must not hold secrets.
+    default: []

@@ -1,0 +1,122 @@
+#!/bin/bash
+set -eu
+<%
+  shq = lambda { |s| "'" + s.to_s.gsub("'") { "'\\''" } + "'" }
+
+  volume_name = p('juicefs.volume_name').to_s.strip
+  unless volume_name =~ /\A[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\z/
+    raise "juicefs.volume_name #{volume_name.inspect} is not a valid volume name. Use 3 to 63 lowercase letters, digits, and hyphens, starting and ending with a letter or digit."
+  end
+
+  meta_url = p('juicefs.meta_url').to_s.strip
+  if meta_url =~ %r{\A[a-z0-9+.-]+://[^/@]*:[^/@]+@}i
+    raise 'juicefs.meta_url contains a password. Remove it from the URL and set juicefs.meta_password, because the URL appears on process command lines.'
+  end
+  if meta_url =~ %r{\A(postgres|mysql)://}i && !meta_url.include?('@')
+    raise 'juicefs.meta_url needs a user name before the @ sign for PostgreSQL and MySQL, because JuiceFS inserts juicefs.meta_password after it.'
+  end
+
+  bucket = p('juicefs.bucket').to_s.strip
+  raise 'juicefs.bucket must not be empty' if bucket.empty?
+
+  compress = p('juicefs.compress').to_s
+  unless %w[none lz4 zstd].include?(compress)
+    raise "juicefs.compress must be none, lz4, or zstd, not #{compress.inspect}"
+  end
+
+  rsa_set = p('juicefs.encryption.rsa_key', '').to_s.include?('PRIVATE KEY')
+  algo    = p('juicefs.encryption.algo').to_s
+  unless %w[aes256gcm-rsa chacha20-rsa].include?(algo)
+    raise "juicefs.encryption.algo must be aes256gcm-rsa or chacha20-rsa, not #{algo.inspect}"
+  end
+  if p('juicefs.encryption.rsa_key', '').to_s.strip != '' && !rsa_set
+    raise 'juicefs.encryption.rsa_key does not look like a PEM private key'
+  end
+
+  ca_set = p('juicefs.ca', '').to_s.include?('BEGIN CERTIFICATE')
+  extra  = Array(p('juicefs.format_options', []))
+-%>
+
+# pre-start: create the volume when it does not exist, and then apply the
+# settings that may change between deploys.
+#
+# `format --no-update` returns at once when the metadata engine already holds
+# a volume, so it is safe to run on every start.  Format settings such as the
+# block size, the compression, and the encryption key therefore take effect
+# only when the volume is first created.  `config` changes the quotas, the
+# trash retention, the bandwidth limits, and the object store settings of an
+# existing volume, and running clients pick the change up within a minute.
+#
+# Every JuiceFS command here gets --no-agent, which stops the debug agent
+# from listening on a local port.  Neither format nor config sends a usage
+# report, so they have no --no-usage-report flag.  The secrets arrive through
+# config/env.sh and never through the command line.
+
+JOB_DIR=/var/vcap/jobs/juicefs-volume
+DATA_DIR=/var/vcap/data/juicefs-volume
+JUICEFS=/var/vcap/packages/juicefs/bin/juicefs
+META_URL=<%= shq.call(meta_url) %>
+VOLUME=<%= shq.call(volume_name) %>
+
+log() { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) juicefs-volume pre-start: $*"; }
+
+install -d -m 0700 "${DATA_DIR}" "${DATA_DIR}/home"
+export HOME="${DATA_DIR}/home"
+
+# shellcheck disable=SC1091
+. "${JOB_DIR}/config/env.sh"
+
+<% if ca_set -%>
+# Trust the object store CA in addition to the stemcell trust store, because
+# SSL_CERT_FILE replaces the system roots rather than adding to them.
+rm -f "${DATA_DIR}/ca-bundle.crt"
+if [ -r /etc/ssl/certs/ca-certificates.crt ]; then
+  cat /etc/ssl/certs/ca-certificates.crt "${JOB_DIR}/tls/ca.crt" >"${DATA_DIR}/ca-bundle.crt"
+else
+  cat "${JOB_DIR}/tls/ca.crt" >"${DATA_DIR}/ca-bundle.crt"
+fi
+chmod 0644 "${DATA_DIR}/ca-bundle.crt"
+<% end -%>
+
+FORMAT_ARGS=(
+  --storage <%= shq.call(p('juicefs.storage')) %>
+  --bucket <%= shq.call(bucket) %>
+  --block-size <%= Integer(p('juicefs.block_size')) %>
+  --compress <%= compress %>
+  --trash-days <%= Integer(p('juicefs.trash_days')) %>
+  --capacity <%= Integer(p('juicefs.capacity')) %>
+  --inodes <%= Integer(p('juicefs.inodes')) %>
+<% if p('juicefs.hash_prefix') -%>
+  --hash-prefix
+<% end -%>
+<% if rsa_set -%>
+  --encrypt-rsa-key "${JOB_DIR}/config/encrypt-rsa.pem"
+  --encrypt-algo <%= algo %>
+<% end -%>
+<% extra.each do |opt| -%>
+  <%= shq.call(opt) %>
+<% end -%>
+)
+
+log "formatting volume ${VOLUME} if it does not exist"
+"${JUICEFS}" --no-agent format --no-update "${FORMAT_ARGS[@]}" "${META_URL}" "${VOLUME}"
+
+CONFIG_ARGS=(
+  --yes
+  --storage <%= shq.call(p('juicefs.storage')) %>
+  --bucket <%= shq.call(bucket) %>
+  --trash-days <%= Integer(p('juicefs.trash_days')) %>
+  --capacity <%= Integer(p('juicefs.capacity')) %>
+  --inodes <%= Integer(p('juicefs.inodes')) %>
+  --upload-limit <%= Integer(p('juicefs.upload_limit')) %>
+  --download-limit <%= Integer(p('juicefs.download_limit')) %>
+)
+
+# ACCESS_KEY and SECRET_KEY, when set, are the environment fallbacks of
+# --access-key and --secret-key, so the keys are re-applied here without
+# touching the command line.
+log "applying volume settings"
+"${JUICEFS}" --no-agent config "${CONFIG_ARGS[@]}" "${META_URL}"
+
+log "volume ${VOLUME} is ready"
+exit 0

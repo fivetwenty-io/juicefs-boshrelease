@@ -1,0 +1,11 @@
+---
+name: juicefs
+
+dependencies: []
+
+files:
+  # The glob matches the blob key (juicefs/juicefs-1.4.2-linux-amd64.tar.gz),
+  # which is also the upstream asset name.  The upstream binary is statically
+  # linked, so it needs no libc or other library from the stemcell and runs
+  # the same on noble and resolute.
+  - juicefs/juicefs-*-linux-amd64.tar.gz

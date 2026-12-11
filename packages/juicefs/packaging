@@ -1,0 +1,45 @@
+#!/bin/bash
+set -eu
+
+# The spec glob matches exactly one archive.  Refuse to guess when the blob
+# set holds none or several, because the wrong one would ship silently.
+shopt -s nullglob
+archives=(juicefs/juicefs-*-linux-amd64.tar.gz)
+shopt -u nullglob
+if [ "${#archives[@]}" -eq 0 ]; then
+  echo "juicefs tar.gz archive not found; check that the blob key matches the spec glob" >&2
+  exit 1
+fi
+if [ "${#archives[@]}" -gt 1 ]; then
+  echo "more than one juicefs tar.gz archive found, remove all but one blob: ${archives[*]}" >&2
+  exit 1
+fi
+archive="${archives[0]}"
+
+# Extract inside the compile directory rather than /tmp, so that the
+# archive's contents never land in a directory shared with other packages.
+extract_dir="${PWD}/juicefs-extract"
+rm -rf "${extract_dir}"
+mkdir -p "${extract_dir}"
+
+echo "Extracting ${archive}..."
+tar -xzf "${archive}" -C "${extract_dir}"
+
+# Upstream ships the binary at the top of the archive.  Search the tree so
+# that a versioned sub-directory in a later archive still works, but refuse
+# an archive that holds more than one juicefs file.
+mapfile -t binaries < <(find "${extract_dir}" -type f -name juicefs)
+if [ "${#binaries[@]}" -ne 1 ]; then
+  echo "expected exactly one juicefs binary inside ${archive}, found ${#binaries[@]}; archive contents:" >&2
+  find "${extract_dir}" -maxdepth 3 -type f >&2
+  exit 1
+fi
+
+mkdir -p "${BOSH_INSTALL_TARGET}/bin"
+install -m 0755 "${binaries[0]}" "${BOSH_INSTALL_TARGET}/bin/juicefs"
+rm -rf "${extract_dir}"
+
+# A binary that cannot report its version will not start either, so the
+# compile fails here instead of at deploy time.
+echo "Installed ${BOSH_INSTALL_TARGET}/bin/juicefs"
+"${BOSH_INSTALL_TARGET}/bin/juicefs" version

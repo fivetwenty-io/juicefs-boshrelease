@@ -1,0 +1,6 @@
+---
+final_name: juicefs
+blobstore:
+  provider: s3
+  options:
+    bucket_name: juicefs-boshrelease

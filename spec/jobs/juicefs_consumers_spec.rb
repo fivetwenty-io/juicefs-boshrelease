@@ -135,6 +135,15 @@ describe 'juicefs-gateway' do
       expect(out).not_to include('install -o vcap -g vcap -m 0644 "${JOB_DIR}/tls/certificate.pem"')
     end
   end
+
+  describe 'tls/key.pem' do
+    let(:template) { release.job('juicefs-gateway').template('tls/key.pem') }
+
+    it 'ends with exactly one newline, because the embedded MinIO code refuses a key with trailing data' do
+      props = deep_merge(gw, 'juicefs' => { 'gateway' => { 'tls' => { 'certificate' => FAKE_CERT, 'key' => FAKE_KEY } } })
+      expect(template.render(props, consumes: juicefs_link, spec: instance_spec)).to eq(FAKE_KEY)
+    end
+  end
 end
 
 describe 'juicefs-webdav' do
@@ -225,6 +234,15 @@ describe 'juicefs-mount' do
       props = { 'juicefs' => { 'mount' => { 'read_only' => true, 'subdir' => '/data', 'writeback' => true } } }
       out = template.render(props, consumes: juicefs_link, spec: instance_spec)
       expect(out).to include('--read-only', "--subdir '/data'", '--writeback')
+    end
+  end
+
+  describe 'tls/key.pem' do
+    let(:template) { release.job('juicefs-webdav').template('tls/key.pem') }
+
+    it 'ends with exactly one newline' do
+      props = deep_merge(dav, 'juicefs' => { 'webdav' => { 'tls' => { 'certificate' => FAKE_CERT, 'key' => FAKE_KEY } } })
+      expect(template.render(props, consumes: juicefs_link, spec: instance_spec)).to eq(FAKE_KEY)
     end
   end
 

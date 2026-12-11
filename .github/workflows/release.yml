@@ -1,0 +1,118 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  release:
+    name: Create BOSH Release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Extract version
+        id: version
+        run: echo "version=${GITHUB_REF#refs/tags/v}" >> "${GITHUB_OUTPUT}"
+
+      - name: Install bosh-cli
+        run: |
+          BOSH_VERSION=$(curl -s https://api.github.com/repos/cloudfoundry/bosh-cli/releases/latest \
+            | jq -r '.tag_name' | sed 's/^v//')
+          curl -Lo /usr/local/bin/bosh \
+            "https://github.com/cloudfoundry/bosh-cli/releases/download/v${BOSH_VERSION}/bosh-cli-${BOSH_VERSION}-linux-amd64"
+          chmod +x /usr/local/bin/bosh
+          bosh --version
+
+      - name: Configure blobstore credentials
+        env:
+          AWS_ACCESS_KEY_ID:     ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        run: |
+          cat > config/private.yml <<EOF
+          ---
+          blobstore:
+            provider: s3
+            options:
+              access_key_id: "${AWS_ACCESS_KEY_ID}"
+              secret_access_key: "${AWS_SECRET_ACCESS_KEY}"
+          EOF
+
+      - name: Download JuiceFS binary blob
+        run: |
+          # The blob key in config/blobs.yml names the JuiceFS version, for
+          # example juicefs/juicefs-1.4.2-linux-amd64.tar.gz.  The package
+          # spec holds only a glob, so it cannot tell us the version.
+          BLOB_KEYS=$(grep -E '^juicefs/juicefs-[^:]+-linux-amd64\.tar\.gz:' config/blobs.yml | sed 's/:$//')
+          if [ "$(printf '%s\n' "${BLOB_KEYS}" | grep -c .)" -ne 1 ]; then
+            echo "config/blobs.yml must list exactly one juicefs linux-amd64 blob, found: ${BLOB_KEYS:-none}"
+            exit 1
+          fi
+          ASSET="${BLOB_KEYS#juicefs/}"
+          BLOB_VERSION=$(echo "${ASSET}" | sed -e 's/^juicefs-//' -e 's/-linux-amd64\.tar\.gz$//')
+          BASE_URL="https://github.com/juicedata/juicefs/releases/download/v${BLOB_VERSION}"
+          echo "Downloading ${BASE_URL}/${ASSET}"
+          curl -fLo "/tmp/${ASSET}" "${BASE_URL}/${ASSET}"
+
+          # Upstream publishes checksums.txt with every release, so a missing
+          # file or entry fails the build rather than shipping an unverified
+          # binary.
+          curl -fLo /tmp/checksums.txt "${BASE_URL}/checksums.txt"
+          EXPECTED=$(awk -v asset="${ASSET}" '$2 == asset || $2 == "*" asset {print $1}' /tmp/checksums.txt)
+          if [ -z "${EXPECTED}" ]; then
+            echo "${ASSET} is not listed in the upstream checksums.txt"
+            exit 1
+          fi
+          ACTUAL=$(sha256sum "/tmp/${ASSET}" | awk '{print $1}')
+          if [ "${EXPECTED}" != "${ACTUAL}" ]; then
+            echo "SHA256 mismatch: expected ${EXPECTED}, got ${ACTUAL}"
+            exit 1
+          fi
+          # config/blobs.yml records the same digest, so the blob we upload
+          # is the one the release was built and tested with.
+          RECORDED=$(awk -v key="${BLOB_KEYS}:" '$1 == key {found=1; next} found && $1 == "sha:" {sub(/^sha256:/, "", $2); print $2; exit}' config/blobs.yml)
+          if [ "${RECORDED}" != "${ACTUAL}" ]; then
+            echo "config/blobs.yml records ${RECORDED:-no sha256} for ${BLOB_KEYS}, but upstream serves ${ACTUAL}"
+            exit 1
+          fi
+          echo "SHA256 verified: ${ACTUAL}"
+
+          bosh add-blob "/tmp/${ASSET}" "juicefs/${ASSET}"
+          bosh upload-blobs
+
+      - name: Create final release
+        run: |
+          bosh -n create-release --final --version "${{ steps.version.outputs.version }}"
+
+      - name: Create release tarball
+        run: |
+          bosh -n create-release \
+            "releases/juicefs/juicefs-${{ steps.version.outputs.version }}.yml" \
+            --tarball "releases/juicefs/juicefs-${{ steps.version.outputs.version }}.tgz"
+          sha256sum "releases/juicefs/juicefs-${{ steps.version.outputs.version }}.tgz" \
+            > "releases/juicefs/juicefs-${{ steps.version.outputs.version }}.tgz.sha256"
+
+      - name: Commit release index
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add releases/juicefs/ config/blobs.yml
+          git commit -m "Release ${{ steps.version.outputs.version }}" || true
+          git push
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "juicefs-boshrelease ${{ steps.version.outputs.version }}"
+          generate_release_notes: true
+          fail_on_unmatched_files: false
+          files: |
+            releases/juicefs/juicefs-${{ steps.version.outputs.version }}.tgz
+            releases/juicefs/juicefs-${{ steps.version.outputs.version }}.tgz.sha256

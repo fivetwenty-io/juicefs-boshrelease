@@ -1,0 +1,6 @@
+<%
+  ca = ''
+  if_link('juicefs') { |l| ca = l.p('juicefs.ca', '').to_s }
+  ca = p('juicefs.ca', '').to_s if ca.strip.empty?
+-%>
+<%= ca %>

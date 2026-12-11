@@ -1,0 +1,172 @@
+#!/bin/bash
+# s3-probe: prove that the local gateway serves an authenticated S3 request,
+# not only that it reports ready.  It signs a ListBuckets request with the
+# gateway's own credentials, so a gateway that cannot reach the metadata
+# engine or the object store fails here even when its health endpoint
+# already answers 200.
+#
+# Exit status:
+#   0  the gateway answered ListBuckets with 200
+#   1  the gateway did not answer yet (5xx, timeout, or refused connection)
+#   2  waiting will not help (the credentials were refused or the
+#      certificate did not verify)
+#
+# The secret key never reaches a command line.  printf is a shell builtin,
+# and openssl only hashes what arrives on stdin.
+set -u -o pipefail
+export LC_ALL=C
+<%
+  cert_set = p('juicefs.gateway.tls.certificate', '').to_s.strip != ''
+  key_set  = p('juicefs.gateway.tls.key', '').to_s.strip != ''
+  if cert_set != key_set
+    raise "#{cert_set ? 'juicefs.gateway.tls.certificate' : 'juicefs.gateway.tls.key'} is set but #{cert_set ? 'juicefs.gateway.tls.key' : 'juicefs.gateway.tls.certificate'} is not. Set both halves of the key pair for TLS, or neither for plain HTTP."
+  end
+  bind = p('juicefs.gateway.bind_address').to_s
+  probe_host = %w[0.0.0.0 :: [::]].include?(bind) || bind.empty? ? '127.0.0.1' : bind
+  probe_host = "[#{probe_host}]" if probe_host.include?(':') && !probe_host.start_with?('[')
+  ca_set = p('juicefs.gateway.tls.ca', '').to_s.include?('BEGIN CERTIFICATE')
+-%>
+
+# shellcheck disable=SC1091
+. /var/vcap/jobs/juicefs-gateway/config/env.sh
+ACCESS_KEY="${MINIO_ROOT_USER}"
+SECRET_KEY="${MINIO_ROOT_PASSWORD}"
+REGION=us-east-1
+HOST_HDR="<%= probe_host %>:<%= Integer(p('juicefs.gateway.port')) %>"
+ENDPOINT="<%= cert_set ? 'https' : 'http' %>://${HOST_HDR}"
+<% if cert_set && ca_set -%>
+CURL_TLS=(--cacert /var/vcap/jobs/juicefs-gateway/tls/ca.crt)
+<% elsif cert_set -%>
+CURL_TLS=(-k)
+<% else -%>
+CURL_TLS=()
+<% end -%>
+EMPTY_SHA256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+
+say() { echo "s3-probe: $*"; }
+
+to_hex() {
+  od -An -v -tx1 | tr -d ' \n'
+}
+
+hex_to_esc() {
+  local hex="$1" out="" i
+  for ((i = 0; i < ${#hex}; i += 2)); do
+    out+="\\x${hex:i:2}"
+  done
+  printf '%s' "${out}"
+}
+
+# hmac_hex <key-hex> <data>: lowercase hex HMAC-SHA256, per RFC 2104.
+hmac_hex() {
+  local key_hex="$1" data="$2" ipad="" opad="" i b
+  if (( ${#key_hex} > 128 )); then
+    key_hex="$(printf '%b' "$(hex_to_esc "${key_hex}")" | openssl dgst -sha256 -binary | to_hex)"
+  fi
+  while (( ${#key_hex} < 128 )); do
+    key_hex+="00"
+  done
+  for ((i = 0; i < 128; i += 2)); do
+    b=$((16#${key_hex:i:2}))
+    printf -v ipad '%s\\x%02x' "${ipad}" $((b ^ 0x36))
+    printf -v opad '%s\\x%02x' "${opad}" $((b ^ 0x5c))
+  done
+  local inner
+  inner="$({ printf '%b' "${ipad}"; printf '%b' "${data}"; } | openssl dgst -sha256 -binary | to_hex)"
+  { printf '%b' "${opad}"; printf '%b' "$(hex_to_esc "${inner}")"; } | openssl dgst -sha256 -binary | to_hex
+}
+
+# uri_encode <string>: percent-encode every byte except the unreserved
+# characters and '/', which is how SigV4 wants an S3 object path.
+uri_encode() {
+  local s="$1" out="" c hex i
+  for ((i = 0; i < ${#s}; i++)); do
+    c="${s:i:1}"
+    case "${c}" in
+      [A-Za-z0-9._~/-]) out+="${c}" ;;
+      *) printf -v hex '%%%02X' "'${c}"; out+="${hex}" ;;
+    esac
+  done
+  printf '%s' "${out}"
+}
+
+# sign <method> <path> <query> <payload-sha256>: set AUTH_HEADERS for one
+# request.  The query string must already be in canonical form.
+# cfg_escape <string>: escape a value for a double-quoted curl config string.
+cfg_escape() {
+  local v="$1"
+  v="${v//\\/\\\\}"
+  v="${v//\"/\\\"}"
+  printf '%s' "${v}"
+}
+
+AUTH_HEADERS=""
+sign() {
+  local method="$1" path="$2" query="$3" payload="$4"
+  local amzdate datestamp
+  amzdate="$(date -u +%Y%m%dT%H%M%SZ)"
+  datestamp="${amzdate%%T*}"
+
+  local signed_headers="host;x-amz-content-sha256;x-amz-date"
+  local canon_req
+  canon_req="${method}\n${path}\n${query}\nhost:${HOST_HDR}\nx-amz-content-sha256:${payload}\nx-amz-date:${amzdate}\n\n${signed_headers}\n${payload}"
+  local cr_hash
+  cr_hash="$(printf '%b' "${canon_req}" | openssl dgst -sha256 -binary | to_hex)"
+
+  local scope="${datestamp}/${REGION}/s3/aws4_request"
+  local sts="AWS4-HMAC-SHA256\n${amzdate}\n${scope}\n${cr_hash}"
+
+  local k
+  k="$(printf '%s' "AWS4${SECRET_KEY}" | to_hex)"
+  k="$(hmac_hex "${k}" "${datestamp}")"
+  k="$(hmac_hex "${k}" "${REGION}")"
+  k="$(hmac_hex "${k}" "s3")"
+  k="$(hmac_hex "${k}" "aws4_request")"
+  local sig
+  sig="$(hmac_hex "${k}" "${sts}")"
+
+  # The headers go to curl as a configuration on stdin, so that neither the
+  # access key nor the signature appears on a command line.
+  AUTH_HEADERS="header = \"Host: ${HOST_HDR}\"
+header = \"x-amz-date: ${amzdate}\"
+header = \"x-amz-content-sha256: ${payload}\"
+header = \"Authorization: AWS4-HMAC-SHA256 Credential=$(cfg_escape "${ACCESS_KEY}")/${scope}, SignedHeaders=${signed_headers}, Signature=${sig}\""
+}
+
+# s3 <method> <path> <query> <payload-sha256> [curl args...]: a signed
+# request.  Sets CODE to the HTTP status (000 when no response arrived) and
+# BODY to the response body.
+CODE=000
+BODY=""
+s3() {
+  local method="$1" path="$2" query="$3" payload="$4"
+  shift 4
+  sign "${method}" "${path}" "${query}" "${payload}"
+  local url="${ENDPOINT}${path}"
+  [ -n "${query}" ] && url+="?${query}"
+  local out rc=0
+  out="$(printf '%s\n' "${AUTH_HEADERS}" | curl -sS -g -K - --connect-timeout 3 --max-time 30 -X "${method}" \
+    ${CURL_TLS[@]+"${CURL_TLS[@]}"} "$@" \
+    -w '\n%{http_code}' "${url}" 2>/dev/null)" || rc=$?
+  case "${rc}" in
+    51|60|77)
+      say "the certificate at ${HOST_HDR} did not verify against the CA (curl exit ${rc})"
+      exit 2
+      ;;
+  esac
+  CODE="${out##*$'\n'}"
+  BODY="${out%$'\n'*}"
+  [ "${out}" = "${CODE}" ] && BODY=""
+  case "${CODE}" in
+    [0-9][0-9][0-9]) ;;
+    *) CODE=000 ;;
+  esac
+  return 0
+}
+
+s3 GET / "" "${EMPTY_SHA256}"
+case "${CODE}" in
+  200) say "ListBuckets answered 200"; exit 0 ;;
+  401|403) say "ListBuckets was refused with ${CODE}, so the gateway credentials were not accepted"; exit 2 ;;
+  *) say "ListBuckets answered ${CODE}"; exit 1 ;;
+esac

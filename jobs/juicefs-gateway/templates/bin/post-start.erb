@@ -1,0 +1,61 @@
+#!/bin/bash
+set -u
+<%
+  cert_set = p('juicefs.gateway.tls.certificate', '').to_s.strip != ''
+  key_set  = p('juicefs.gateway.tls.key', '').to_s.strip != ''
+  if cert_set != key_set
+    raise "#{cert_set ? 'juicefs.gateway.tls.certificate' : 'juicefs.gateway.tls.key'} is set but #{cert_set ? 'juicefs.gateway.tls.key' : 'juicefs.gateway.tls.certificate'} is not. Set both halves of the key pair for TLS, or neither for plain HTTP."
+  end
+  bind = p('juicefs.gateway.bind_address').to_s
+  probe_host = %w[0.0.0.0 :: [::]].include?(bind) || bind.empty? ? '127.0.0.1' : bind
+  probe_host = "[#{probe_host}]" if probe_host.include?(':') && !probe_host.start_with?('[')
+  ca_set = p('juicefs.gateway.tls.ca', '').to_s.include?('BEGIN CERTIFICATE')
+-%>
+
+# post-start: fail the start unless the gateway is ready and serves an
+# authenticated S3 request.
+#
+# /minio/health/ready answers 200 as soon as the listener is up, so it
+# proves the process runs.  The signed ListBuckets request in s3-probe
+# proves that the gateway reaches its metadata engine and checks
+# credentials.  The probe uses the loopback address when the gateway listens
+# on a wildcard address.
+TIMEOUT=<%= Integer(p('juicefs.gateway.post_start.timeout_secs')) %>
+URL="<%= cert_set ? 'https' : 'http' %>://<%= probe_host %>:<%= Integer(p('juicefs.gateway.port')) %>/minio/health/ready"
+<% if cert_set && ca_set -%>
+CURL_TLS=(--cacert /var/vcap/jobs/juicefs-gateway/tls/ca.crt)
+<% elsif cert_set -%>
+CURL_TLS=(-k)
+<% else -%>
+CURL_TLS=()
+<% end -%>
+
+say() { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) juicefs-gateway post-start: $*"; }
+
+deadline=$((SECONDS + TIMEOUT))
+ready=0
+while (( SECONDS < deadline )); do
+  code="$(curl -s -o /dev/null --connect-timeout 3 --max-time 5 ${CURL_TLS[@]+"${CURL_TLS[@]}"} -w '%{http_code}' "${URL}" 2>/dev/null || true)"
+  if [ "${code}" = "200" ]; then
+    ready=1
+    break
+  fi
+  sleep 2
+done
+if [ "${ready}" != "1" ]; then
+  say "the gateway did not report ready within ${TIMEOUT} seconds"
+  exit 1
+fi
+say "the gateway reports ready"
+
+while (( SECONDS < deadline )); do
+  /var/vcap/jobs/juicefs-gateway/bin/s3-probe
+  rc=$?
+  case "${rc}" in
+    0) say "the gateway serves authenticated S3 requests"; exit 0 ;;
+    2) say "the probe failed in a way that waiting will not fix"; exit 1 ;;
+  esac
+  sleep 2
+done
+say "the gateway did not serve an authenticated request within ${TIMEOUT} seconds"
+exit 1

@@ -1,0 +1,42 @@
+#!/bin/bash
+set -u
+<%
+  cert_set = p('juicefs.webdav.tls.certificate', '').to_s.strip != ''
+  key_set  = p('juicefs.webdav.tls.key', '').to_s.strip != ''
+  if cert_set != key_set
+    raise "#{cert_set ? 'juicefs.webdav.tls.certificate' : 'juicefs.webdav.tls.key'} is set but #{cert_set ? 'juicefs.webdav.tls.key' : 'juicefs.webdav.tls.certificate'} is not. Set both halves of the key pair for TLS, or neither for plain HTTP."
+  end
+-%>
+<%
+  bind = p('juicefs.webdav.bind_address').to_s
+  probe_host = %w[0.0.0.0 :: [::]].include?(bind) || bind.empty? ? '127.0.0.1' : bind
+  probe_host = "[#{probe_host}]" if probe_host.include?(':') && !probe_host.start_with?('[')
+  ca_set = p('juicefs.webdav.tls.ca', '').to_s.include?('BEGIN CERTIFICATE')
+-%>
+
+# post-start: WebDAV has no health endpoint, so any HTTP response from the
+# port, including the 401 that an unauthenticated request earns, proves that
+# the server runs and has opened the volume.
+TIMEOUT=<%= Integer(p('juicefs.webdav.post_start.timeout_secs')) %>
+URL="<%= cert_set ? 'https' : 'http' %>://<%= probe_host %>:<%= Integer(p('juicefs.webdav.port')) %>/"
+<% if cert_set && ca_set -%>
+CURL_TLS=(--cacert /var/vcap/jobs/juicefs-webdav/tls/ca.crt)
+<% elsif cert_set -%>
+CURL_TLS=(-k)
+<% else -%>
+CURL_TLS=()
+<% end -%>
+
+say() { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) juicefs-webdav post-start: $*"; }
+
+deadline=$((SECONDS + TIMEOUT))
+while (( SECONDS < deadline )); do
+  code="$(curl -s -o /dev/null --connect-timeout 3 --max-time 5 ${CURL_TLS[@]+"${CURL_TLS[@]}"} -w '%{http_code}' "${URL}" 2>/dev/null || true)"
+  case "${code}" in
+    000|"") ;;
+    *) say "the server answered ${code}"; exit 0 ;;
+  esac
+  sleep 2
+done
+say "the server did not answer within ${TIMEOUT} seconds"
+exit 1

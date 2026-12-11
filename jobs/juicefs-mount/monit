@@ -1,0 +1,5 @@
+check process juicefs-mount
+  with pidfile /var/vcap/sys/run/juicefs-mount/juicefs-mount.pid
+  start program "/var/vcap/jobs/juicefs-mount/bin/ctl start" with timeout 300 seconds
+  stop program "/var/vcap/jobs/juicefs-mount/bin/ctl stop" with timeout 300 seconds
+  group vcap

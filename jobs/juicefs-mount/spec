@@ -1,0 +1,138 @@
+---
+name: juicefs-mount
+
+description: |
+  Mounts a JuiceFS volume on the VM through FUSE.  It runs `juicefs mount`
+  in the foreground under monit, as root, because mounting needs root and
+  bpm would hide /dev/fuse and the mount from the rest of the VM.
+
+  The job colocates on any other deployment, including one that has no
+  juicefs-volume job.  Set the plain properties then, and give the job the
+  object store details through the volume's metadata engine, which already
+  holds them.
+
+  A stop sends TERM and waits beyond the 30 second window in which upstream
+  forces an exit, so that the client flushes its staged blocks and unmounts
+  cleanly.  If the process still runs after the wait, the script unmounts
+  lazily and then kills it.
+
+packages:
+  - juicefs
+
+templates:
+  bin/ctl.erb:              bin/ctl
+  bin/pre-start.erb:        bin/pre-start
+  bin/post-start.erb:       bin/post-start
+  config/env.sh.erb:        config/env.sh
+  tls/store-ca.crt.erb:     tls/store-ca.crt
+
+consumes:
+  - name: juicefs
+    type: juicefs
+    optional: true
+
+properties:
+  juicefs.volume_name:
+    description: |
+      Name of the volume.  The juicefs link supplies it, and this property
+      applies when the job has no link.
+    default: ""
+
+  juicefs.meta_url:
+    description: |
+      Metadata engine URL without a password.  The juicefs link supplies it,
+      and this property applies when the job has no link.  Template
+      rendering fails when the URL carries a password.
+    default: ""
+
+  juicefs.meta_password:
+    description: |
+      Metadata engine password, which reaches JuiceFS as META_PASSWORD in the
+      rendered environment file.  The juicefs link supplies it, and this
+      property applies when the job has no link.
+    default: ""
+
+  juicefs.ca:
+    description: |
+      PEM-encoded CA certificate that signed the object store certificate.
+      The juicefs link supplies it, and this property applies when the job
+      has no link.
+    default: ""
+
+  juicefs.encryption.passphrase:
+    description: |
+      Passphrase of the volume's RSA key, which reaches JuiceFS as
+      JFS_RSA_PASSPHRASE.  The juicefs link supplies it, and this property
+      applies when the job has no link.  Leave it empty for an unencrypted
+      volume.
+    default: ""
+
+  juicefs.mount.point:
+    description: Directory where the volume appears.  The job creates it.
+    default: /var/vcap/data/juicefs-mount/mnt
+
+  juicefs.mount.metrics_address:
+    description: |
+      Address of the Prometheus metrics endpoint (--metrics), as HOST:PORT.
+      Every JuiceFS process on a VM needs its own port.  The default keeps
+      the endpoint on loopback, so a scraper on another VM needs a routable
+      address.
+    default: 127.0.0.1:9569
+
+  juicefs.mount.read_only:
+    description: Mount the volume read-only (--read-only).
+    default: false
+
+  juicefs.mount.subdir:
+    description: |
+      Mount only this sub-directory of the volume as the root (--subdir).
+      Leave it empty to mount the whole volume.
+    default: ""
+
+  juicefs.mount.writeback:
+    description: |
+      Acknowledge writes once they reach the local cache and upload them in
+      the background (--writeback).  It speeds up small writes, and a VM
+      that dies before the upload finishes loses those blocks.
+    default: false
+
+  juicefs.mount.background_jobs:
+    description: |
+      Run the volume's background jobs.  Keep exactly one client per volume
+      with this on.  The gateway has it on by default, so this job leaves it
+      off.
+    default: false
+
+  juicefs.mount.backup_meta:
+    description: |
+      Seconds between automatic metadata backups.  Zero turns them off.  It
+      applies only when background_jobs is on.
+    default: 3600
+
+  juicefs.mount.cache_size:
+    description: |
+      Size of the local data cache in MiB (--cache-size).  The cache lives
+      under /var/vcap/data/juicefs-mount/cache.
+    default: 1024
+
+  juicefs.mount.buffer_size:
+    description: Size of the read and write buffer in MiB (--buffer-size).
+    default: 300
+
+  juicefs.mount.extra_options:
+    description: |
+      Extra arguments for `juicefs mount`, one list entry per word.  They
+      appear on the command line, so they must not hold secrets.
+    default: []
+
+  juicefs.mount.stop_timeout_secs:
+    description: |
+      How long a stop waits for the client to flush and unmount after TERM,
+      before it unmounts lazily and kills the process.  Keep it above 30
+      seconds, the window in which upstream forces an exit, and at or below
+      240 seconds, which the monit stop timeout of 300 seconds allows.
+    default: 120
+
+  juicefs.mount.post_start.timeout_secs:
+    description: How long post-start waits for the mount point to appear.
+    default: 120

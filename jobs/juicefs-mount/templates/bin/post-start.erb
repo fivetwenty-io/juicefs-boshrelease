@@ -1,0 +1,21 @@
+#!/bin/bash
+set -u
+<%
+  mount_point = p('juicefs.mount.point').to_s
+  shq = lambda { |s| "'" + s.to_s.gsub("'") { "'\\''" } + "'" }
+-%>
+
+# post-start: fail the start unless the volume appears at the mount point.
+MOUNT_POINT=<%= shq.call(mount_point) %>
+TIMEOUT=<%= Integer(p('juicefs.mount.post_start.timeout_secs')) %>
+
+deadline=$((SECONDS + TIMEOUT))
+while (( SECONDS < deadline )); do
+  if mountpoint -q "${MOUNT_POINT}" 2>/dev/null; then
+    echo "juicefs-mount post-start: ${MOUNT_POINT} is mounted"
+    exit 0
+  fi
+  sleep 2
+done
+echo "juicefs-mount post-start: ${MOUNT_POINT} did not appear within ${TIMEOUT} seconds" >&2
+exit 1

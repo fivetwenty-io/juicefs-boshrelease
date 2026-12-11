@@ -1,0 +1,159 @@
+#!/bin/bash
+set -u
+<%
+  # Shared by every consumer job.  Values come from the juicefs link when a
+  # job in this deployment provides one, and from this job's own plain
+  # properties otherwise.
+  shq = lambda { |s| "'" + s.to_s.gsub("'") { "'\\''" } + "'" }
+
+  linked = {}
+  if_link('juicefs') do |l|
+    %w[juicefs.volume_name juicefs.meta_url juicefs.meta_password juicefs.ca juicefs.encryption.passphrase].each do |k|
+      linked[k] = l.p(k, '').to_s
+    end
+  end
+  pick = lambda do |key|
+    v = linked[key].to_s
+    v.empty? ? p(key, '').to_s : v
+  end
+
+  volume_name   = pick.call('juicefs.volume_name').strip
+  meta_url      = pick.call('juicefs.meta_url').strip
+  meta_password = pick.call('juicefs.meta_password')
+  store_ca      = pick.call('juicefs.ca')
+  passphrase    = pick.call('juicefs.encryption.passphrase')
+
+  if volume_name.empty?
+    raise 'juicefs.volume_name is not set, and this job has no juicefs link to supply it. Set the property, or deploy a juicefs-volume job with a link to this job.'
+  end
+  unless volume_name =~ /\A[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\z/
+    raise "juicefs.volume_name #{volume_name.inspect} is not a valid volume name. Use 3 to 63 lowercase letters, digits, and hyphens, starting and ending with a letter or digit."
+  end
+  if meta_url.empty?
+    raise 'juicefs.meta_url is not set, and this job has no juicefs link to supply it. Set the property, or deploy a juicefs-volume job with a link to this job.'
+  end
+  if meta_url =~ %r{\A[a-z0-9+.-]+://[^/@]*:[^/@]+@}i
+    raise 'juicefs.meta_url contains a password. Remove it from the URL and set juicefs.meta_password, because the URL appears on process command lines.'
+  end
+  redis = meta_url =~ /\Arediss?:/i
+  ca_set = store_ca.include?('BEGIN CERTIFICATE')
+-%>
+<%
+  mount_point  = p('juicefs.mount.point').to_s
+  stop_timeout = Integer(p('juicefs.mount.stop_timeout_secs'))
+  background   = p('juicefs.mount.background_jobs') && !p('juicefs.mount.read_only')
+-%>
+
+JOB_DIR=/var/vcap/jobs/juicefs-mount
+DATA_DIR=/var/vcap/data/juicefs-mount
+RUN_DIR=/var/vcap/sys/run/juicefs-mount
+LOG_DIR=/var/vcap/sys/log/juicefs-mount
+PIDFILE="${RUN_DIR}/juicefs-mount.pid"
+MOUNT_POINT=<%= shq.call(mount_point) %>
+STOP_TIMEOUT=<%= stop_timeout %>
+
+mkdir -p "${RUN_DIR}" "${LOG_DIR}"
+
+is_running() {
+  [ -f "${PIDFILE}" ] && kill -0 "$(cat "${PIDFILE}")" 2>/dev/null
+}
+
+is_mounted() {
+  grep -q " ${MOUNT_POINT} fuse" /proc/mounts 2>/dev/null
+}
+
+unmount_lazily() {
+  umount -l "${MOUNT_POINT}" 2>/dev/null || fusermount3 -uz "${MOUNT_POINT}" 2>/dev/null || true
+}
+
+case "${1:-}" in
+  start)
+    if is_running; then
+      echo "juicefs-mount is already running"
+      exit 0
+    fi
+    rm -f "${PIDFILE}"
+    # A previous client that died uncleanly leaves a mount that answers
+    # "Transport endpoint is not connected".  Clear it before mounting.
+    if is_mounted && ! mountpoint -q "${MOUNT_POINT}" 2>/dev/null; then
+      unmount_lazily
+    fi
+    mkdir -p "${MOUNT_POINT}"
+
+    export HOME="${DATA_DIR}/home"
+    # shellcheck disable=SC1091
+    . "${JOB_DIR}/config/env.sh"
+
+    ARGS=(
+      --no-agent
+      mount
+      --no-usage-report
+      --no-syslog
+      --metrics <%= shq.call(p('juicefs.mount.metrics_address')) %>
+      --cache-dir "${DATA_DIR}/cache"
+      --cache-size <%= Integer(p('juicefs.mount.cache_size')) %>
+      --buffer-size <%= Integer(p('juicefs.mount.buffer_size')) %>
+<% if background -%>
+      --backup-meta <%= Integer(p('juicefs.mount.backup_meta')) %>s
+<% else -%>
+      --no-bgjob
+<% end -%>
+<% if p('juicefs.mount.read_only') -%>
+      --read-only
+<% end -%>
+<% if p('juicefs.mount.subdir').to_s != '' -%>
+      --subdir <%= shq.call(p('juicefs.mount.subdir')) %>
+<% end -%>
+<% if p('juicefs.mount.writeback') -%>
+      --writeback
+<% end -%>
+<% Array(p('juicefs.mount.extra_options')).each do |opt| -%>
+      <%= shq.call(opt) %>
+<% end -%>
+    )
+
+    # The process runs in the foreground, so monit watches the PID that
+    # this script hands over with exec.
+    echo $$ >"${PIDFILE}"
+    exec /var/vcap/packages/juicefs/bin/juicefs "${ARGS[@]}" <%= shq.call(meta_url) %> "${MOUNT_POINT}" \
+      >>"${LOG_DIR}/juicefs-mount.stdout.log" 2>>"${LOG_DIR}/juicefs-mount.stderr.log"
+    ;;
+
+  stop)
+    if ! is_running; then
+      rm -f "${PIDFILE}"
+      # Nothing runs, so any mount left behind is stale.
+      if is_mounted; then
+        unmount_lazily
+      fi
+      exit 0
+    fi
+    pid="$(cat "${PIDFILE}")"
+
+    # TERM makes the client flush its staged blocks and unmount.  Upstream
+    # forces an exit after 30 seconds, so we wait well beyond that window.
+    kill -TERM "${pid}" 2>/dev/null || true
+    waited=0
+    while kill -0 "${pid}" 2>/dev/null && [ "${waited}" -lt "${STOP_TIMEOUT}" ]; do
+      sleep 1
+      waited=$((waited + 1))
+    done
+
+    if kill -0 "${pid}" 2>/dev/null; then
+      echo "juicefs-mount did not exit within ${STOP_TIMEOUT} seconds, so we unmount lazily and kill it" >&2
+      unmount_lazily
+      sleep 2
+      kill -KILL "${pid}" 2>/dev/null || true
+      sleep 1
+    fi
+    if is_mounted; then
+      unmount_lazily
+    fi
+    rm -f "${PIDFILE}"
+    ;;
+
+  *)
+    echo "usage: ctl {start|stop}" >&2
+    exit 1
+    ;;
+esac

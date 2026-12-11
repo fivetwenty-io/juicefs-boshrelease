@@ -1,0 +1,81 @@
+#!/bin/bash
+set -eu
+<%
+  # Shared by every consumer job.  Values come from the juicefs link when a
+  # job in this deployment provides one, and from this job's own plain
+  # properties otherwise.
+  shq = lambda { |s| "'" + s.to_s.gsub("'") { "'\\''" } + "'" }
+
+  linked = {}
+  if_link('juicefs') do |l|
+    %w[juicefs.volume_name juicefs.meta_url juicefs.meta_password juicefs.ca juicefs.encryption.passphrase].each do |k|
+      linked[k] = l.p(k, '').to_s
+    end
+  end
+  pick = lambda do |key|
+    v = linked[key].to_s
+    v.empty? ? p(key, '').to_s : v
+  end
+
+  volume_name   = pick.call('juicefs.volume_name').strip
+  meta_url      = pick.call('juicefs.meta_url').strip
+  meta_password = pick.call('juicefs.meta_password')
+  store_ca      = pick.call('juicefs.ca')
+  passphrase    = pick.call('juicefs.encryption.passphrase')
+
+  if volume_name.empty?
+    raise 'juicefs.volume_name is not set, and this job has no juicefs link to supply it. Set the property, or deploy a juicefs-volume job with a link to this job.'
+  end
+  unless volume_name =~ /\A[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\z/
+    raise "juicefs.volume_name #{volume_name.inspect} is not a valid volume name. Use 3 to 63 lowercase letters, digits, and hyphens, starting and ending with a letter or digit."
+  end
+  if meta_url.empty?
+    raise 'juicefs.meta_url is not set, and this job has no juicefs link to supply it. Set the property, or deploy a juicefs-volume job with a link to this job.'
+  end
+  if meta_url =~ %r{\A[a-z0-9+.-]+://[^/@]*:[^/@]+@}i
+    raise 'juicefs.meta_url contains a password. Remove it from the URL and set juicefs.meta_password, because the URL appears on process command lines.'
+  end
+  redis = meta_url =~ /\Arediss?:/i
+  ca_set = store_ca.include?('BEGIN CERTIFICATE')
+-%>
+<%
+  cert_set = p('juicefs.gateway.tls.certificate', '').to_s.strip != ''
+  key_set  = p('juicefs.gateway.tls.key', '').to_s.strip != ''
+  if cert_set != key_set
+    raise "#{cert_set ? 'juicefs.gateway.tls.certificate' : 'juicefs.gateway.tls.key'} is set but #{cert_set ? 'juicefs.gateway.tls.key' : 'juicefs.gateway.tls.certificate'} is not. Set both halves of the key pair for TLS, or neither for plain HTTP."
+  end
+-%>
+
+# Prepare the data directory.  This script runs as root, both as the BOSH
+# pre-start and as the bpm pre_start hook, and it must be safe to repeat.
+JOB_DIR=/var/vcap/jobs/juicefs-gateway
+DATA_DIR=/var/vcap/data/juicefs-gateway
+CERT_DIR="${DATA_DIR}/home/.minio/certs"
+
+install -d -o vcap -g vcap -m 0750 "${DATA_DIR}" "${DATA_DIR}/home" "${DATA_DIR}/cache"
+
+# The embedded MinIO code reads public.crt and private.key from
+# $HOME/.minio/certs, and it creates the CAs subdirectory itself when it is
+# missing.  The directory is rebuilt on every start, so that it holds exactly
+# what this deploy rendered.
+rm -rf "${CERT_DIR}"
+<% if cert_set -%>
+install -d -o vcap -g vcap -m 0700 "${DATA_DIR}/home/.minio" "${CERT_DIR}"
+install -o vcap -g vcap -m 0644 "${JOB_DIR}/tls/certificate.pem" "${CERT_DIR}/public.crt"
+install -o vcap -g vcap -m 0600 "${JOB_DIR}/tls/key.pem"         "${CERT_DIR}/private.key"
+<% end -%>
+
+<% if ca_set -%>
+# SSL_CERT_FILE replaces the system roots, so the bundle holds both the
+# stemcell trust store and the object store CA.
+rm -f "${DATA_DIR}/ca-bundle.crt"
+if [ -r /etc/ssl/certs/ca-certificates.crt ]; then
+  cat /etc/ssl/certs/ca-certificates.crt "${JOB_DIR}/tls/store-ca.crt" >"${DATA_DIR}/ca-bundle.crt"
+else
+  cat "${JOB_DIR}/tls/store-ca.crt" >"${DATA_DIR}/ca-bundle.crt"
+fi
+chown vcap:vcap "${DATA_DIR}/ca-bundle.crt"
+chmod 0644 "${DATA_DIR}/ca-bundle.crt"
+<% end -%>
+
+exit 0

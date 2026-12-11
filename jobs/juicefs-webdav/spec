@@ -1,0 +1,163 @@
+---
+name: juicefs-webdav
+
+description: |
+  JuiceFS WebDAV server.  It runs `juicefs webdav`, which serves a volume
+  over WebDAV with HTTP basic authentication.  Managed by bpm.
+
+  The job reads the volume name, the metadata URL, and the metadata password
+  from the juicefs link when another job in the deployment provides it, and
+  from its own properties otherwise.
+
+  WebDAV has no health endpoint, so the job reports a start as good when the
+  port answers any HTTP request, including the 401 that an unauthenticated
+  request earns.
+
+packages:
+  - juicefs
+
+templates:
+  bin/pre-start.erb:        bin/pre-start
+  bin/post-start.erb:       bin/post-start
+  bin/run.erb:              bin/run
+  config/bpm.yml.erb:       config/bpm.yml
+  config/env.sh.erb:        config/env.sh
+  tls/store-ca.crt.erb:     tls/store-ca.crt
+  tls/certificate.pem.erb:  tls/certificate.pem
+  tls/key.pem.erb:          tls/key.pem
+  tls/ca.crt.erb:           tls/ca.crt
+
+consumes:
+  - name: juicefs
+    type: juicefs
+    optional: true
+
+properties:
+  juicefs.volume_name:
+    description: |
+      Name of the volume.  The juicefs link supplies it, and this property
+      applies when the job has no link.
+    default: ""
+
+  juicefs.meta_url:
+    description: |
+      Metadata engine URL without a password.  The juicefs link supplies it,
+      and this property applies when the job has no link.  Template
+      rendering fails when the URL carries a password.
+    default: ""
+
+  juicefs.meta_password:
+    description: |
+      Metadata engine password, which reaches JuiceFS as META_PASSWORD in the
+      rendered environment file.  The juicefs link supplies it, and this
+      property applies when the job has no link.
+    default: ""
+
+  juicefs.ca:
+    description: |
+      PEM-encoded CA certificate that signed the object store certificate.
+      The juicefs link supplies it, and this property applies when the job
+      has no link.
+    default: ""
+
+  juicefs.encryption.passphrase:
+    description: |
+      Passphrase of the volume's RSA key, which reaches JuiceFS as
+      JFS_RSA_PASSPHRASE.  The juicefs link supplies it, and this property
+      applies when the job has no link.  Leave it empty for an unencrypted
+      volume.
+    default: ""
+
+  juicefs.webdav.user:
+    description: |
+      User name for HTTP basic authentication (WEBDAV_USER).  Required
+      unless juicefs.webdav.allow_anonymous is true.
+    default: ""
+
+  juicefs.webdav.password:
+    description: |
+      Password for HTTP basic authentication (WEBDAV_PASSWORD).  Required
+      unless juicefs.webdav.allow_anonymous is true.
+    default: ""
+
+  juicefs.webdav.allow_anonymous:
+    description: |
+      Serve the volume without authentication when no user and password are
+      set.  Leave it false so that a missing credential fails the deploy
+      instead of publishing the volume.
+    default: false
+
+  juicefs.webdav.port:
+    description: TCP port of the WebDAV server.
+    default: 9007
+
+  juicefs.webdav.bind_address:
+    description: |
+      Address the WebDAV server listens on.  Use :: to listen on IPv6.
+    default: 0.0.0.0
+
+  juicefs.webdav.metrics_address:
+    description: |
+      Address of the Prometheus metrics endpoint (--metrics), as HOST:PORT.
+      Every JuiceFS process on a VM needs its own port.  The default keeps
+      the endpoint on loopback, so a scraper on another VM needs a routable
+      address.
+    default: 127.0.0.1:9568
+
+  juicefs.webdav.tls.certificate:
+    description: |
+      PEM-encoded TLS certificate (--cert-file).  Set it together with
+      juicefs.webdav.tls.key, or omit both for plain HTTP.  Template
+      rendering fails when only one of the two is set.
+    default: ""
+
+  juicefs.webdav.tls.key:
+    description: |
+      PEM-encoded TLS private key (--key-file).  Set it together with
+      juicefs.webdav.tls.certificate, or omit both for plain HTTP.
+    default: ""
+
+  juicefs.webdav.tls.ca:
+    description: |
+      PEM-encoded CA that signed juicefs.webdav.tls.certificate.  Only the
+      post-start check uses it.  Without it the check skips verification.
+    default: ""
+
+  juicefs.webdav.read_only:
+    description: Serve the volume read-only (--read-only).
+    default: false
+
+  juicefs.webdav.background_jobs:
+    description: |
+      Run the volume's background jobs.  Keep exactly one client per volume
+      with this on.  The gateway has it on by default, so this job leaves it
+      off.
+    default: false
+
+  juicefs.webdav.backup_meta:
+    description: |
+      Seconds between automatic metadata backups.  Zero turns them off.  It
+      applies only when background_jobs is on.
+    default: 3600
+
+  juicefs.webdav.cache_size:
+    description: Size of the local data cache in MiB (--cache-size).
+    default: 1024
+
+  juicefs.webdav.buffer_size:
+    description: Size of the read and write buffer in MiB (--buffer-size).
+    default: 300
+
+  juicefs.webdav.extra_options:
+    description: |
+      Extra arguments for `juicefs webdav`, one list entry per word.  They
+      appear on the command line, so they must not hold secrets.
+    default: []
+
+  juicefs.webdav.bpm.open_files:
+    description: BPM open_files ulimit for the juicefs-webdav process.
+    default: 65536
+
+  juicefs.webdav.post_start.timeout_secs:
+    description: How long post-start waits for the port to answer.
+    default: 120

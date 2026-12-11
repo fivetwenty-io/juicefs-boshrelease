@@ -1,0 +1,89 @@
+#!/bin/bash
+set -eu
+<%
+  # Shared by every consumer job.  Values come from the juicefs link when a
+  # job in this deployment provides one, and from this job's own plain
+  # properties otherwise.
+  shq = lambda { |s| "'" + s.to_s.gsub("'") { "'\\''" } + "'" }
+
+  linked = {}
+  if_link('juicefs') do |l|
+    %w[juicefs.volume_name juicefs.meta_url juicefs.meta_password juicefs.ca juicefs.encryption.passphrase].each do |k|
+      linked[k] = l.p(k, '').to_s
+    end
+  end
+  pick = lambda do |key|
+    v = linked[key].to_s
+    v.empty? ? p(key, '').to_s : v
+  end
+
+  volume_name   = pick.call('juicefs.volume_name').strip
+  meta_url      = pick.call('juicefs.meta_url').strip
+  meta_password = pick.call('juicefs.meta_password')
+  store_ca      = pick.call('juicefs.ca')
+  passphrase    = pick.call('juicefs.encryption.passphrase')
+
+  if volume_name.empty?
+    raise 'juicefs.volume_name is not set, and this job has no juicefs link to supply it. Set the property, or deploy a juicefs-volume job with a link to this job.'
+  end
+  unless volume_name =~ /\A[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\z/
+    raise "juicefs.volume_name #{volume_name.inspect} is not a valid volume name. Use 3 to 63 lowercase letters, digits, and hyphens, starting and ending with a letter or digit."
+  end
+  if meta_url.empty?
+    raise 'juicefs.meta_url is not set, and this job has no juicefs link to supply it. Set the property, or deploy a juicefs-volume job with a link to this job.'
+  end
+  if meta_url =~ %r{\A[a-z0-9+.-]+://[^/@]*:[^/@]+@}i
+    raise 'juicefs.meta_url contains a password. Remove it from the URL and set juicefs.meta_password, because the URL appears on process command lines.'
+  end
+  redis = meta_url =~ /\Arediss?:/i
+  ca_set = store_ca.include?('BEGIN CERTIFICATE')
+-%>
+<%
+  stop_timeout = Integer(p('juicefs.mount.stop_timeout_secs'))
+  if stop_timeout <= 30 || stop_timeout > 240
+    raise "juicefs.mount.stop_timeout_secs must be above 30 and at most 240, not #{stop_timeout}"
+  end
+  mount_point = p('juicefs.mount.point').to_s
+  unless mount_point.start_with?('/') && mount_point !~ /\s/
+    raise "juicefs.mount.point must be an absolute path without spaces, not #{mount_point.inspect}"
+  end
+-%>
+
+# pre-start: check what a FUSE mount needs, and prepare the directories.
+JOB_DIR=/var/vcap/jobs/juicefs-mount
+DATA_DIR=/var/vcap/data/juicefs-mount
+MOUNT_POINT=<%= shq.call(mount_point) %>
+
+if [ ! -c /dev/fuse ]; then
+  modprobe fuse 2>/dev/null || true
+fi
+if [ ! -c /dev/fuse ]; then
+  echo "juicefs-mount pre-start: /dev/fuse is missing, so this VM cannot mount a FUSE file system" >&2
+  exit 1
+fi
+
+install -d -m 0700 "${DATA_DIR}" "${DATA_DIR}/home" "${DATA_DIR}/cache"
+
+# The ctl script runs as root and sources the environment file, so only
+# root needs to read it from here on.
+chmod 0600 "${JOB_DIR}/config/env.sh"
+
+# A client that died without unmounting leaves the mount point broken with
+# "Transport endpoint is not connected".  Clear it so that the mount
+# directory can be created and mounted again.
+if grep -q " ${MOUNT_POINT} fuse" /proc/mounts 2>/dev/null && ! mountpoint -q "${MOUNT_POINT}" 2>/dev/null; then
+  umount -l "${MOUNT_POINT}" 2>/dev/null || fusermount3 -uz "${MOUNT_POINT}" 2>/dev/null || true
+fi
+mkdir -p "${MOUNT_POINT}" 2>/dev/null || true
+
+<% if ca_set -%>
+rm -f "${DATA_DIR}/ca-bundle.crt"
+if [ -r /etc/ssl/certs/ca-certificates.crt ]; then
+  cat /etc/ssl/certs/ca-certificates.crt "${JOB_DIR}/tls/store-ca.crt" >"${DATA_DIR}/ca-bundle.crt"
+else
+  cat "${JOB_DIR}/tls/store-ca.crt" >"${DATA_DIR}/ca-bundle.crt"
+fi
+chmod 0644 "${DATA_DIR}/ca-bundle.crt"
+<% end -%>
+
+exit 0

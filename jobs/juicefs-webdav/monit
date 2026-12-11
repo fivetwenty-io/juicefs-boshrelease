@@ -1,0 +1,5 @@
+check process juicefs-webdav
+  with pidfile /var/vcap/sys/run/bpm/juicefs-webdav/juicefs-webdav.pid
+  start program "/var/vcap/jobs/bpm/bin/bpm start juicefs-webdav"
+  stop program "/var/vcap/jobs/bpm/bin/bpm stop juicefs-webdav"
+  group vcap

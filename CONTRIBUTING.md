@@ -17,8 +17,8 @@ Thank you for contributing. This document covers the development workflow, blob 
 Clone the repository and install the gems.
 
 ```bash
-git clone https://github.com/fivetwenty-io/juicefs-release
-cd juicefs-release
+git clone https://github.com/fivetwenty-io/juicefs-boshrelease
+cd juicefs-boshrelease
 bundle install
 ```
 

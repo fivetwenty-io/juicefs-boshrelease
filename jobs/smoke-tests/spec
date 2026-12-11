@@ -1,0 +1,136 @@
+---
+name: smoke-tests
+
+description: |
+  Errand that proves a JuiceFS deployment works from the outside.
+
+  The S3 gateway check probes /minio/health/ready on every gateway address,
+  and then writes, reads, verifies, and deletes one object through the first
+  address with an AWS Signature Version 4 request.  The WebDAV check does
+  the same with PUT, GET, and DELETE over basic authentication, and the
+  mount check writes, reads, and removes one file under a local mount path.
+
+  Both the signature and the HMAC come from bash, openssl, od, and curl,
+  which the ubuntu-noble stemcell ships.  The HMAC is fed to openssl on
+  stdin, and the WebDAV credentials reach curl as a configuration on stdin,
+  so no secret appears on a command line.
+
+packages: []
+
+templates:
+  bin/run.erb:                bin/run
+  config/env.sh.erb:          config/env.sh
+  tls/gateway-ca.crt.erb:     tls/gateway-ca.crt
+  tls/webdav-ca.crt.erb:      tls/webdav-ca.crt
+
+consumes:
+  - name: juicefs
+    type: juicefs
+    optional: true
+
+properties:
+  juicefs.volume_name:
+    description: |
+      Name of the volume, which is also the bucket name the gateway serves.
+      The juicefs link supplies it, and this property applies when the job
+      has no link.  smoke_tests.gateway.bucket overrides it.
+    default: ""
+
+  smoke_tests.timeout_secs:
+    description: curl --max-time value in seconds for each request.
+    default: 30
+
+  smoke_tests.gateway.enabled:
+    description: Check the S3 gateway.
+    default: true
+
+  smoke_tests.gateway.addresses:
+    description: |
+      Addresses of the gateway instances.  When the list is empty, the
+      errand uses the addresses of the juicefs link instances, which works
+      when the gateway runs on the same instance group as the volume job.
+    default: []
+
+  smoke_tests.gateway.port:
+    description: S3 port.  It must match juicefs.gateway.port.
+    default: 9000
+
+  smoke_tests.gateway.bucket:
+    description: |
+      Bucket to test.  The default is the volume name, which is the bucket
+      that a gateway without multi_buckets serves.
+    default: ""
+
+  smoke_tests.gateway.region:
+    description: S3 region to sign requests for.
+    default: us-east-1
+
+  smoke_tests.gateway.access_key:
+    description: |
+      Gateway access key.  It must match juicefs.gateway.root_user.  The
+      errand holds it as MINIO_ROOT_USER.  Required when the gateway check
+      is on.
+    default: ""
+
+  smoke_tests.gateway.secret_key:
+    description: |
+      Gateway secret key.  It must match juicefs.gateway.root_password.  The
+      errand holds it as MINIO_ROOT_PASSWORD.  Required when the gateway
+      check is on.
+    default: ""
+
+  smoke_tests.gateway.tls.enabled:
+    description: |
+      The gateway serves TLS, so every request goes over https.  It must
+      mirror whether juicefs.gateway.tls.certificate is set.
+    default: false
+
+  smoke_tests.gateway.tls.ca:
+    description: |
+      CA that signed the gateway certificate.  When it is set, the errand
+      verifies the gateway against it.  When TLS is on and this is unset,
+      the errand skips verification with -k and prints a warning.
+    default: ""
+
+  smoke_tests.webdav.enabled:
+    description: Check the WebDAV server.
+    default: false
+
+  smoke_tests.webdav.addresses:
+    description: |
+      Addresses of the WebDAV instances.  When the list is empty, the errand
+      uses the addresses of the juicefs link instances.
+    default: []
+
+  smoke_tests.webdav.port:
+    description: WebDAV port.  It must match juicefs.webdav.port.
+    default: 9007
+
+  smoke_tests.webdav.user:
+    description: |
+      WebDAV user.  The errand holds it as WEBDAV_USER.  Leave it empty for
+      a server that allows anonymous access.
+    default: ""
+
+  smoke_tests.webdav.password:
+    description: |
+      WebDAV password.  The errand holds it as WEBDAV_PASSWORD.  Leave it
+      empty for a server that allows anonymous access.
+    default: ""
+
+  smoke_tests.webdav.tls.enabled:
+    description: The WebDAV server serves TLS, so every request goes over https.
+    default: false
+
+  smoke_tests.webdav.tls.ca:
+    description: |
+      CA that signed the WebDAV certificate.  When TLS is on and this is
+      unset, the errand skips verification with -k and prints a warning.
+    default: ""
+
+  smoke_tests.mount.path:
+    description: |
+      Local mount point to test.  The errand writes, reads, and removes one
+      file there.  Leave it empty to skip the check, which also makes sense
+      whenever the errand does not run on a VM with a juicefs-mount job.
+    default: ""

@@ -1,0 +1,317 @@
+#!/bin/bash
+set -u -o pipefail
+export LC_ALL=C
+shopt -u patsub_replacement 2>/dev/null || true
+<%
+  shq = lambda { |s| "'" + s.to_s.gsub("'") { "'\\''" } + "'" }
+  url_host = lambda { |a| a.to_s.include?(':') && !a.to_s.start_with?('[') ? "[#{a}]" : a.to_s }
+
+  link_addresses = []
+  link_volume = ''
+  if_link('juicefs') do |l|
+    link_addresses = l.instances.map { |i| i.address.to_s }
+    link_volume = l.p('juicefs.volume_name', '').to_s
+  end
+
+  gw_on = p('smoke_tests.gateway.enabled')
+  dav_on = p('smoke_tests.webdav.enabled')
+  mnt = p('smoke_tests.mount.path').to_s
+
+  gw_addrs = Array(p('smoke_tests.gateway.addresses')).map(&:to_s)
+  gw_addrs = link_addresses if gw_addrs.empty?
+  dav_addrs = Array(p('smoke_tests.webdav.addresses')).map(&:to_s)
+  dav_addrs = link_addresses if dav_addrs.empty?
+
+  bucket = p('smoke_tests.gateway.bucket').to_s
+  bucket = link_volume if bucket.empty?
+  bucket = p('juicefs.volume_name', '').to_s if bucket.empty?
+
+  if gw_on
+    raise 'smoke_tests.gateway.addresses is empty, and the job has no juicefs link to supply addresses' if gw_addrs.empty?
+    raise 'smoke_tests.gateway.bucket is empty, and neither the juicefs link nor juicefs.volume_name names the volume' if bucket.empty?
+  end
+  if dav_on && dav_addrs.empty?
+    raise 'smoke_tests.webdav.addresses is empty, and the job has no juicefs link to supply addresses'
+  end
+  unless gw_on || dav_on || !mnt.empty?
+    raise 'every smoke test is off, so the errand would prove nothing. Enable the gateway or WebDAV check, or set smoke_tests.mount.path.'
+  end
+  gw_tls = p('smoke_tests.gateway.tls.enabled')
+  gw_ca = p('smoke_tests.gateway.tls.ca', '').to_s.include?('BEGIN CERTIFICATE')
+  dav_tls = p('smoke_tests.webdav.tls.enabled')
+  dav_ca = p('smoke_tests.webdav.tls.ca', '').to_s.include?('BEGIN CERTIFICATE')
+  dav_auth = p('smoke_tests.webdav.user').to_s != ''
+-%>
+
+# smoke-tests errand.  Every check runs, and the exit status is 1 when any
+# of them failed.
+JOB_DIR=/var/vcap/jobs/smoke-tests
+TIMEOUT=<%= Integer(p('smoke_tests.timeout_secs')) %>
+FAILED=0
+
+# shellcheck disable=SC1091
+. "${JOB_DIR}/config/env.sh"
+
+say() { echo "smoke-tests: $*"; }
+fail() { say "FAIL: $*"; FAILED=1; }
+
+WORK="$(mktemp -d)"
+trap 'rm -rf "${WORK}"' EXIT
+STAMP="$(date -u +%Y%m%dT%H%M%SZ)-$$"
+PAYLOAD="juicefs smoke test ${STAMP}"
+printf '%s' "${PAYLOAD}" >"${WORK}/payload"
+EMPTY_SHA256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+
+to_hex() {
+  od -An -v -tx1 | tr -d ' \n'
+}
+
+hex_to_esc() {
+  local hex="$1" out="" i
+  for ((i = 0; i < ${#hex}; i += 2)); do
+    out+="\\x${hex:i:2}"
+  done
+  printf '%s' "${out}"
+}
+
+# hmac_hex <key-hex> <data>: lowercase hex HMAC-SHA256, per RFC 2104.
+hmac_hex() {
+  local key_hex="$1" data="$2" ipad="" opad="" i b
+  if (( ${#key_hex} > 128 )); then
+    key_hex="$(printf '%b' "$(hex_to_esc "${key_hex}")" | openssl dgst -sha256 -binary | to_hex)"
+  fi
+  while (( ${#key_hex} < 128 )); do
+    key_hex+="00"
+  done
+  for ((i = 0; i < 128; i += 2)); do
+    b=$((16#${key_hex:i:2}))
+    printf -v ipad '%s\\x%02x' "${ipad}" $((b ^ 0x36))
+    printf -v opad '%s\\x%02x' "${opad}" $((b ^ 0x5c))
+  done
+  local inner
+  inner="$({ printf '%b' "${ipad}"; printf '%b' "${data}"; } | openssl dgst -sha256 -binary | to_hex)"
+  { printf '%b' "${opad}"; printf '%b' "$(hex_to_esc "${inner}")"; } | openssl dgst -sha256 -binary | to_hex
+}
+
+# uri_encode <string>: percent-encode every byte except the unreserved
+# characters and '/', which is how SigV4 wants an S3 object path.
+uri_encode() {
+  local s="$1" out="" c hex i
+  for ((i = 0; i < ${#s}; i++)); do
+    c="${s:i:1}"
+    case "${c}" in
+      [A-Za-z0-9._~/-]) out+="${c}" ;;
+      *) printf -v hex '%%%02X' "'${c}"; out+="${hex}" ;;
+    esac
+  done
+  printf '%s' "${out}"
+}
+
+# sign <method> <path> <query> <payload-sha256>: set AUTH_HEADERS for one
+# request.  The query string must already be in canonical form.
+# cfg_escape <string>: escape a value for a double-quoted curl config string.
+cfg_escape() {
+  local v="$1"
+  v="${v//\\/\\\\}"
+  v="${v//\"/\\\"}"
+  printf '%s' "${v}"
+}
+
+AUTH_HEADERS=""
+sign() {
+  local method="$1" path="$2" query="$3" payload="$4"
+  local amzdate datestamp
+  amzdate="$(date -u +%Y%m%dT%H%M%SZ)"
+  datestamp="${amzdate%%T*}"
+
+  local signed_headers="host;x-amz-content-sha256;x-amz-date"
+  local canon_req
+  canon_req="${method}\n${path}\n${query}\nhost:${HOST_HDR}\nx-amz-content-sha256:${payload}\nx-amz-date:${amzdate}\n\n${signed_headers}\n${payload}"
+  local cr_hash
+  cr_hash="$(printf '%b' "${canon_req}" | openssl dgst -sha256 -binary | to_hex)"
+
+  local scope="${datestamp}/${REGION}/s3/aws4_request"
+  local sts="AWS4-HMAC-SHA256\n${amzdate}\n${scope}\n${cr_hash}"
+
+  local k
+  k="$(printf '%s' "AWS4${SECRET_KEY}" | to_hex)"
+  k="$(hmac_hex "${k}" "${datestamp}")"
+  k="$(hmac_hex "${k}" "${REGION}")"
+  k="$(hmac_hex "${k}" "s3")"
+  k="$(hmac_hex "${k}" "aws4_request")"
+  local sig
+  sig="$(hmac_hex "${k}" "${sts}")"
+
+  # The headers go to curl as a configuration on stdin, so that neither the
+  # access key nor the signature appears on a command line.
+  AUTH_HEADERS="header = \"Host: ${HOST_HDR}\"
+header = \"x-amz-date: ${amzdate}\"
+header = \"x-amz-content-sha256: ${payload}\"
+header = \"Authorization: AWS4-HMAC-SHA256 Credential=$(cfg_escape "${ACCESS_KEY}")/${scope}, SignedHeaders=${signed_headers}, Signature=${sig}\""
+}
+
+# s3 <method> <path> <query> <payload-sha256> [curl args...]: a signed
+# request.  Sets CODE to the HTTP status (000 when no response arrived) and
+# BODY to the response body.
+CODE=000
+BODY=""
+s3() {
+  local method="$1" path="$2" query="$3" payload="$4"
+  shift 4
+  sign "${method}" "${path}" "${query}" "${payload}"
+  local url="${ENDPOINT}${path}"
+  [ -n "${query}" ] && url+="?${query}"
+  local out rc=0
+  out="$(printf '%s\n' "${AUTH_HEADERS}" | curl -sS -g -K - --connect-timeout 3 --max-time 30 -X "${method}" \
+    ${CURL_TLS[@]+"${CURL_TLS[@]}"} "$@" \
+    -w '\n%{http_code}' "${url}" 2>/dev/null)" || rc=$?
+  case "${rc}" in
+    51|60|77)
+      say "the certificate at ${HOST_HDR} did not verify against the CA (curl exit ${rc})"
+      exit 2
+      ;;
+  esac
+  CODE="${out##*$'\n'}"
+  BODY="${out%$'\n'*}"
+  [ "${out}" = "${CODE}" ] && BODY=""
+  case "${CODE}" in
+    [0-9][0-9][0-9]) ;;
+    *) CODE=000 ;;
+  esac
+  return 0
+}
+
+<% if gw_on -%>
+# ---- S3 gateway ------------------------------------------------------
+check_gateway() {
+  ACCESS_KEY="${MINIO_ROOT_USER}"
+  SECRET_KEY="${MINIO_ROOT_PASSWORD}"
+  REGION=<%= shq.call(p('smoke_tests.gateway.region')) %>
+  local port=<%= Integer(p('smoke_tests.gateway.port')) %>
+  local scheme=<%= gw_tls ? 'https' : 'http' %>
+<% if gw_tls && gw_ca -%>
+  CURL_TLS=(--cacert "${JOB_DIR}/tls/gateway-ca.crt")
+<% elsif gw_tls -%>
+  say "WARNING: smoke_tests.gateway.tls.ca is unset, so the gateway certificate is not verified"
+  CURL_TLS=(-k)
+<% else -%>
+  CURL_TLS=()
+<% end -%>
+  local bucket=<%= shq.call(bucket) %>
+  local addr code
+
+  for addr in <%= gw_addrs.map { |a| shq.call(url_host.call(a)) }.join(' ') %>; do
+    code="$(curl -s -o /dev/null --connect-timeout 3 --max-time "${TIMEOUT}" ${CURL_TLS[@]+"${CURL_TLS[@]}"} -w '%{http_code}' "${scheme}://${addr}:${port}/minio/health/ready" 2>/dev/null || true)"
+    if [ "${code}" = "200" ]; then
+      say "gateway ${addr} reports ready"
+    else
+      fail "gateway ${addr} answered ${code:-000} on /minio/health/ready"
+      return 0
+    fi
+  done
+
+  HOST_HDR="<%= url_host.call(gw_addrs.first) %>:${port}"
+  ENDPOINT="${scheme}://${HOST_HDR}"
+  local key="smoke-tests/${STAMP}.txt"
+  local path
+  path="/${bucket}/$(uri_encode "${key}")"
+  local sha
+  sha="$(openssl dgst -sha256 -binary <"${WORK}/payload" | to_hex)"
+
+  s3 PUT "${path}" "" "${sha}" --max-time "${TIMEOUT}" --data-binary "@${WORK}/payload"
+  case "${CODE}" in 200|201) say "PutObject answered ${CODE}" ;; *) fail "PutObject answered ${CODE}"; return 0 ;; esac
+
+  s3 GET "${path}" "" "${EMPTY_SHA256}"
+  if [ "${CODE}" = "200" ] && [ "${BODY}" = "${PAYLOAD}" ]; then
+    say "GetObject returned the stored content"
+  else
+    fail "GetObject answered ${CODE} or returned different content"
+  fi
+
+  s3 HEAD "${path}" "" "${EMPTY_SHA256}" -I
+  [ "${CODE}" = "200" ] && say "HeadObject answered 200" || fail "HeadObject answered ${CODE}"
+
+  s3 DELETE "${path}" "" "${EMPTY_SHA256}"
+  case "${CODE}" in 200|204) say "DeleteObject answered ${CODE}" ;; *) fail "DeleteObject answered ${CODE}" ;; esac
+
+  s3 GET "${path}" "" "${EMPTY_SHA256}"
+  [ "${CODE}" = "404" ] && say "GetObject after delete answered 404" || fail "GetObject after delete answered ${CODE}, not 404"
+}
+check_gateway
+<% end -%>
+
+<% if dav_on -%>
+# ---- WebDAV ----------------------------------------------------------
+check_webdav() {
+  local port=<%= Integer(p('smoke_tests.webdav.port')) %>
+  local scheme=<%= dav_tls ? 'https' : 'http' %>
+  local tls=()
+<% if dav_tls && dav_ca -%>
+  tls=(--cacert "${JOB_DIR}/tls/webdav-ca.crt")
+<% elsif dav_tls -%>
+  say "WARNING: smoke_tests.webdav.tls.ca is unset, so the WebDAV certificate is not verified"
+  tls=(-k)
+<% end -%>
+  local addr="<%= url_host.call(dav_addrs.first) %>"
+  local url="${scheme}://${addr}:${port}/smoke-tests-${STAMP}.txt"
+
+  # dav <curl args...>: print the HTTP status.  The credentials reach curl
+  # as a configuration on stdin, escaped for its quoted-string syntax.
+  dav() {
+<% if dav_auth -%>
+    local u="${WEBDAV_USER//\\/\\\\}" pw="${WEBDAV_PASSWORD//\\/\\\\}"
+    u="${u//\"/\\\"}"; pw="${pw//\"/\\\"}"
+    printf 'user = "%s:%s"\n' "${u}" "${pw}" | curl -sS -K - -o "${WORK}/dav.out" -w '%{http_code}' --connect-timeout 3 --max-time "${TIMEOUT}" ${tls[@]+"${tls[@]}"} "$@" 2>/dev/null || true
+<% else -%>
+    curl -sS -o "${WORK}/dav.out" -w '%{http_code}' --connect-timeout 3 --max-time "${TIMEOUT}" ${tls[@]+"${tls[@]}"} "$@" 2>/dev/null || true
+<% end -%>
+  }
+
+  local code
+  code="$(dav -X PUT --data-binary "@${WORK}/payload" "${url}")"
+  case "${code}" in 200|201|204) say "WebDAV PUT answered ${code}" ;; *) fail "WebDAV PUT answered ${code}"; return 0 ;; esac
+
+  code="$(dav "${url}")"
+  if [ "${code}" = "200" ] && [ "$(cat "${WORK}/dav.out")" = "${PAYLOAD}" ]; then
+    say "WebDAV GET returned the stored content"
+  else
+    fail "WebDAV GET answered ${code} or returned different content"
+  fi
+
+  code="$(dav -X DELETE "${url}")"
+  case "${code}" in 200|204) say "WebDAV DELETE answered ${code}" ;; *) fail "WebDAV DELETE answered ${code}" ;; esac
+
+  code="$(dav "${url}")"
+  [ "${code}" = "404" ] && say "WebDAV GET after delete answered 404" || fail "WebDAV GET after delete answered ${code}, not 404"
+}
+check_webdav
+<% end -%>
+
+<% unless mnt.empty? -%>
+# ---- Local mount -----------------------------------------------------
+check_mount() {
+  local dir=<%= shq.call(mnt) %>
+  local file="${dir}/.smoke-tests-${STAMP}"
+  if ! mountpoint -q "${dir}" 2>/dev/null; then
+    fail "${dir} is not a mount point"
+    return 0
+  fi
+  if ! printf '%s' "${PAYLOAD}" >"${file}"; then
+    fail "writing ${file} failed"
+    return 0
+  fi
+  if [ "$(cat "${file}" 2>/dev/null)" = "${PAYLOAD}" ]; then
+    say "the mount returned the stored content"
+  else
+    fail "the mount returned different content"
+  fi
+  rm -f "${file}" && [ ! -e "${file}" ] && say "the mount removed the file" || fail "removing ${file} failed"
+}
+check_mount
+<% end -%>
+
+if [ "${FAILED}" -ne 0 ]; then
+  say "one or more checks failed"
+  exit 1
+fi
+say "all checks passed"

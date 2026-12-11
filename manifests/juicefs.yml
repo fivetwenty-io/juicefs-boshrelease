@@ -1,0 +1,89 @@
+---
+name: juicefs
+
+releases:
+- name: juicefs
+  version: latest
+# bpm is pinned because "latest" picks whatever the director holds, and
+# bpm 1.4.31 cannot start any process on a noble (cgroup v2) stemcell.
+# manifests/ops/resolute.yml replaces this pin with 1.4.41.
+- name: bpm
+  version: 1.4.22
+  url: https://bosh.io/d/github.com/cloudfoundry/bpm-release?v=1.4.22
+  sha1: sha256:51f2eab4b59939db733beb8f7905e461a732cc29d85e54f151f576cd5bf0c414
+
+stemcells:
+- alias: default
+  os: ubuntu-noble
+  version: latest
+
+# One instance keeps a first deploy simple.  Two instances that start
+# together would both try to format the volume, so scale out only after the
+# first deploy has finished.
+update:
+  canaries: 1
+  max_in_flight: 1
+  serial: true
+  canary_watch_time: 30000-300000
+  update_watch_time: 30000-300000
+
+# The metadata engine and the object store are external to this release.
+# Supply these variables in a vars file or from CredHub.
+#
+#   juicefs_meta_url            metadata URL with no password, for example
+#                               postgres://juicefs@10.0.20.5:5432/juicefs
+#   juicefs_meta_password       password of the metadata engine user
+#   juicefs_bucket              object store bucket URL
+#   juicefs_access_key          object store access key
+#   juicefs_secret_key          object store secret key
+#   juicefs_gateway_root_user   S3 access key that the gateway accepts
+variables:
+- name: juicefs_gateway_root_password
+  type: password
+
+instance_groups:
+- name: juicefs
+  instances: 1
+  azs: [z1]
+  vm_type: juicefs
+  stemcell: default
+  networks:
+  - name: juicefs
+  jobs:
+  - name: bpm
+    release: bpm
+  - name: juicefs-volume
+    release: juicefs
+    properties:
+      juicefs:
+        volume_name: files
+        meta_url: ((juicefs_meta_url))
+        meta_password: ((juicefs_meta_password))
+        storage: s3
+        bucket: ((juicefs_bucket))
+        access_key: ((juicefs_access_key))
+        secret_key: ((juicefs_secret_key))
+  - name: juicefs-gateway
+    release: juicefs
+    properties:
+      juicefs:
+        gateway:
+          root_user: ((juicefs_gateway_root_user))
+          root_password: ((juicefs_gateway_root_password))
+
+- name: smoke-tests
+  lifecycle: errand
+  instances: 1
+  azs: [z1]
+  vm_type: juicefs
+  stemcell: default
+  networks:
+  - name: juicefs
+  jobs:
+  - name: smoke-tests
+    release: juicefs
+    properties:
+      smoke_tests:
+        gateway:
+          access_key: ((juicefs_gateway_root_user))
+          secret_key: ((juicefs_gateway_root_password))

@@ -1,0 +1,29 @@
+---
+# Add the WebDAV server next to the gateway, and have the errand check it.
+# The webdav job reads the volume from the juicefs link.
+#
+# Variables: juicefs_webdav_user, and juicefs_webdav_password, which the
+# director generates.
+- type: replace
+  path: /variables/-
+  value:
+    name: juicefs_webdav_password
+    type: password
+
+- type: replace
+  path: /instance_groups/name=juicefs/jobs/-
+  value:
+    name: juicefs-webdav
+    release: juicefs
+    properties:
+      juicefs:
+        webdav:
+          user: ((juicefs_webdav_user))
+          password: ((juicefs_webdav_password))
+
+- type: replace
+  path: /instance_groups/name=smoke-tests/jobs/name=smoke-tests/properties/smoke_tests/webdav?
+  value:
+    enabled: true
+    user: ((juicefs_webdav_user))
+    password: ((juicefs_webdav_password))

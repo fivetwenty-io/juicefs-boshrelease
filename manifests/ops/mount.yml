@@ -1,0 +1,11 @@
+---
+# Mount the volume on the juicefs instance group itself.  The mount job
+# reads the volume from the juicefs link.  The smoke-tests errand runs on its
+# own VM, so it cannot check this mount.  Run `mountpoint` on the instance
+# after a `bosh ssh`, or colocate a smoke-tests job with the mount and set
+# smoke_tests.mount.path there.
+- type: replace
+  path: /instance_groups/name=juicefs/jobs/-
+  value:
+    name: juicefs-mount
+    release: juicefs

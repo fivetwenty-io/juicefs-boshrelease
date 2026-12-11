@@ -1,0 +1,37 @@
+---
+# Sample for a different deployment.  It colocates the juicefs-mount job on
+# an existing instance group of that deployment, with no juicefs-volume job
+# and no link, so every value comes from plain properties.
+#
+# Apply it to the manifest of the other deployment, and name its release and
+# instance group in the paths below.  The volume must already exist, because
+# the juicefs deployment (or `juicefs format`) creates it.  The mount reads
+# the object store settings from the metadata engine, so it needs only the
+# metadata URL and password.  An encrypted volume also needs the passphrase.
+#
+# Variables: juicefs_meta_url, juicefs_meta_password, and, for an encrypted
+# volume, juicefs_encryption_passphrase.
+- type: replace
+  path: /releases/-
+  value:
+    name: juicefs
+    version: latest
+
+- type: replace
+  path: /instance_groups/name=app/jobs/-
+  value:
+    name: juicefs-mount
+    release: juicefs
+    properties:
+      juicefs:
+        volume_name: files
+        meta_url: ((juicefs_meta_url))
+        meta_password: ((juicefs_meta_password))
+        # Uncomment for an encrypted volume.
+        # encryption:
+        #   passphrase: ((juicefs_encryption_passphrase))
+        mount:
+          point: /var/vcap/data/juicefs-mount/mnt
+          # The first client of a volume runs its background jobs, so every
+          # other client leaves them off, which is the default.
+          background_jobs: false

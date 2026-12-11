@@ -207,6 +207,15 @@ describe 'juicefs-webdav' do
       expect(YAML.safe_load(out)['processes'][0]['name']).to eq('juicefs-webdav')
     end
   end
+
+  describe 'tls/key.pem' do
+    let(:template) { release.job('juicefs-webdav').template('tls/key.pem') }
+
+    it 'ends with exactly one newline' do
+      props = deep_merge(dav, 'juicefs' => { 'webdav' => { 'tls' => { 'certificate' => FAKE_CERT, 'key' => FAKE_KEY } } })
+      expect(template.render(props, consumes: juicefs_link, spec: instance_spec)).to eq(FAKE_KEY)
+    end
+  end
 end
 
 describe 'juicefs-mount' do
@@ -234,15 +243,6 @@ describe 'juicefs-mount' do
       props = { 'juicefs' => { 'mount' => { 'read_only' => true, 'subdir' => '/data', 'writeback' => true } } }
       out = template.render(props, consumes: juicefs_link, spec: instance_spec)
       expect(out).to include('--read-only', "--subdir '/data'", '--writeback')
-    end
-  end
-
-  describe 'tls/key.pem' do
-    let(:template) { release.job('juicefs-webdav').template('tls/key.pem') }
-
-    it 'ends with exactly one newline' do
-      props = deep_merge(dav, 'juicefs' => { 'webdav' => { 'tls' => { 'certificate' => FAKE_CERT, 'key' => FAKE_KEY } } })
-      expect(template.render(props, consumes: juicefs_link, spec: instance_spec)).to eq(FAKE_KEY)
     end
   end
 

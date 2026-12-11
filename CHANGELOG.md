@@ -14,7 +14,7 @@ All notable changes to juicefs-boshrelease are documented here.
 
 - The `juicefs-webdav` job serves the volume over WebDAV with basic authentication and optional TLS.
 
-- The `juicefs-mount` job mounts the volume through FUSE under monit, with a stop that waits beyond the 30 second forced-exit window of upstream.
+- The `juicefs-mount` job mounts the volume through FUSE under monit, with a stop that waits beyond the 30-second forced-exit window that upstream applies.
 
 - The `smoke-tests` errand checks the gateway, WebDAV, and a local mount.
 

@@ -75,7 +75,7 @@ bosh -d juicefs deploy manifests/juicefs.yml -l vars.yml \
 
 The first deploy formats the volume in the pre-start of `juicefs-volume`. Keep the instance count at one for that deploy, and scale out afterward, because two instances that start together would both try to format a new volume.
 
-Watch BOSH finish all of its tasks before you go on.
+Wait until BOSH finishes its tasks and every instance reports running before we go on.
 
 ```bash
 bosh -d juicefs instances --vitals

@@ -8,7 +8,7 @@ This release deploys JuiceFS 1.4.2. It packages the pre-built linux-amd64 binary
 
 JuiceFS has no server of its own. A volume is a name in a metadata engine, such as PostgreSQL, MySQL, or Redis, plus a bucket in an object store, such as RustFS, MinIO, or any S3-compatible service. Clients do the work. This release therefore ships one job that creates the volume, three jobs that run clients, and an errand that tests them, and none of them stores data on the VM.
 
-The release runs on the Ubuntu Noble (24.04) stemcell, and the manifests target it. We have not run it on Resolute, although `manifests/ops/resolute.yml` switches the stemcell and pins a compatible bpm for anyone who wants to try.
+The release runs on the Ubuntu Noble (24.04) stemcell, and the manifests target it. We have not run it on Resolute, although `manifests/ops/resolute.yml` switches the stemcell and pins a compatible bpm for anyone who wants to try it.
 
 The metadata engine and the object store are not part of this release. We deploy them separately, and we give this release their addresses and credentials. We recommend a PostgreSQL service for metadata and our RustFS release for the object store.
 
@@ -59,7 +59,7 @@ The bpm pins matter. bpm 1.4.31 cannot start any process on a cgroup v2 stemcell
 
 ### Prerequisites
 
-We need the BOSH CLI v7 or later, a director with a noble stemcell, a metadata engine, and an object store with a bucket's worth of access.
+We need the BOSH CLI v7 or later, a director with a noble stemcell, a metadata engine, and an object store where we have access to a bucket.
 
 ### Fetch blobs
 
@@ -270,7 +270,7 @@ flowchart LR
 
 ## Smoke Tests
 
-The errand checks only what its properties turn on. The gateway check probes `/minio/health/ready` on every gateway address, and then it writes, reads, verifies, heads, and deletes one object through the first address, and it confirms the object is gone. The WebDAV check does the same with PUT, GET, and DELETE. The mount check writes and removes one file under `smoke_tests.mount.path`, and that path must exist on the VM that runs the errand.
+The errand checks only what its properties turn on. The gateway check probes `/minio/health/ready` on every gateway address. It then writes, reads, verifies, inspects the headers of, and deletes one object through the first address, and it confirms the object is gone. The WebDAV check does the same with PUT, GET, and DELETE. The mount check writes and removes one file under `smoke_tests.mount.path`, and that path must exist on the VM that runs the errand.
 
 The errand computes AWS Signature Version 4 in bash with openssl and curl, and it feeds both the HMAC and the request headers to the tools on standard input, so neither the keys nor the signature appear on a command line.
 

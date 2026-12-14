@@ -50,6 +50,9 @@ type config struct {
 		// cannot change it on an existing filesystem. Without it, JuiceFS
 		// picks its default.
 		Compression string `json:"compression"`
+		// NoBGJob turns off the client's background jobs (trash expiry, slice
+		// cleanup, and stale session cleanup) for a mount that must not own them.
+		NoBGJob bool `json:"noBGJob"`
 	} `json:"volume"`
 }
 
@@ -281,7 +284,11 @@ func runWith(mode, configPath string, runner command.Runner, signals <-chan os.S
 	case "mount":
 		// --no-agent is a global option, so it precedes the command. Each mount would
 		// otherwise take one of the 40 loopback ports from 6060 for a debug server.
-		commands = [][]string{{"--no-agent", "mount", "--foreground", "--subdir", cfg.Volume.Subdir, "--cache-dir", cfg.Volume.CacheDir, "--cache-size", fmt.Sprint(cfg.Volume.CacheSizeMiB), "--backup-meta", "0", "--no-usage-report", metaURL, cfg.Volume.MountPoint}}
+		args := []string{"--no-agent", "mount", "--foreground", "--subdir", cfg.Volume.Subdir, "--cache-dir", cfg.Volume.CacheDir, "--cache-size", fmt.Sprint(cfg.Volume.CacheSizeMiB), "--backup-meta", "0", "--no-usage-report"}
+		if cfg.Volume.NoBGJob {
+			args = append(args, "--no-bgjob")
+		}
+		commands = [][]string{append(args, metaURL, cfg.Volume.MountPoint)}
 	case "quota":
 		if len(extra) != 3 || !strings.HasPrefix(extra[0], "/cf-volumes/") || strings.Contains(extra[0], "..") {
 			return fmt.Errorf("quota requires instance path, capacity and inodes")

@@ -92,7 +92,8 @@ var _ = Describe("Volume lifecycle", func() {
 		Expect(call(d.handleRemove, nameRequest{Name: testVolumeID})["Err"]).To(BeEmpty())
 		Expect(d.volumes).To(BeEmpty())
 	})
-	It("keeps the background job setting in the configuration it hands to each mount", func() {
+	It("hands the user mapping and the background job setting to the launcher with each mount", func() {
+		d.baseConfig["volume"].(map[string]any)["allSquash"] = "2000:2000"
 		d.baseConfig["volume"].(map[string]any)["noBGJob"] = true
 		create()
 		mounts.MountedReturns(true, nil)
@@ -104,6 +105,7 @@ var _ = Describe("Volume lifecycle", func() {
 			Volume map[string]any `json:"volume"`
 		}
 		Expect(json.Unmarshal(contents, &mountConfig)).To(Succeed())
+		Expect(mountConfig.Volume).To(HaveKeyWithValue("allSquash", "2000:2000"))
 		Expect(mountConfig.Volume).To(HaveKeyWithValue("noBGJob", true))
 		Expect(mountConfig.Volume).To(HaveKeyWithValue("subdir", testSubdir))
 	})

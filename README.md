@@ -228,7 +228,9 @@ reference-counts shared mounts on each cell. Binding retrieval is disabled
 
 New service directories are owned by the configurable
 `juicefs.broker.directory_uid` and `juicefs.broker.directory_gid`, both defaulting
-to `2000`, with mode `0770`. These IDs must match the cell's host-mapped app user.
+to `2000`, with mode `0770`. These IDs must match the account that the volume
+driver maps every user to on the cell, `juicefs.driver.all_squash`, which is
+empty by default, so the mapping is off until an operator sets it; see [user mapping](deployment/runtime-configs/README.md#user-mapping).
 Existing directory ownership is not changed by repeated provisioning.
 
 ### Delete a volume

@@ -169,7 +169,7 @@ var _ = Describe("Driver restart", func() {
 		Expect(start().volumes[testVolumeID].references()).To(Equal(2))
 		boot = "boot-2"
 		after := start()
-		Expect(after.volumes[testVolumeID].references()).To(BeZero())
+		Expect(after.volumes).To(BeEmpty())
 		mount(after, testVolumeID)
 		unmount(after, testVolumeID)
 		Expect(clients.client(1).SignalCallCount()).To(Equal(1))
@@ -227,7 +227,7 @@ var _ = Describe("Driver restart", func() {
 			unmount(d, name)
 		}
 		Expect(clients.client(0).SignalCallCount()).To(Equal(1))
-		Expect(d.volumes[testVolumeID].references()).To(BeZero())
+		Expect(d.volumes).To(BeEmpty())
 	})
 
 	It("accepts only volume ids and container guids in per-container names", func() {
@@ -253,5 +253,97 @@ var _ = Describe("Driver restart", func() {
 		var discovery map[string]any
 		Expect(json.Unmarshal(data, &discovery)).To(Succeed())
 		Expect(discovery).To(HaveKeyWithValue("UniqueVolumeIds", true))
+	})
+
+	Describe("volumes without a reference", func() {
+		mountsDir := func() string { return filepath.Join(root, "mounts") }
+		persisted := func() map[string]string {
+			contents, err := os.ReadFile(filepath.Join(root, "state.json"))
+			Expect(err).NotTo(HaveOccurred())
+			var state map[string]string
+			Expect(json.Unmarshal(contents, &state)).To(Succeed())
+			return state
+		}
+		listed := func(d *driver) []any { return callHandler(d.handleList, nameRequest{})["Volumes"].([]any) }
+		nameA := uniqueName(testVolumeID, containerA)
+		nameB := uniqueName(testVolumeID, containerB)
+
+		It("forgets a volume, its state, and its mount files once the last container unmounts, and mounts it again later", func() {
+			d := start()
+			mount(d, nameA)
+			Expect(persisted()).To(HaveKey(testVolumeID))
+			Expect(filepath.Join(mountsDir(), testVolumeID)).To(BeADirectory())
+			Expect(filepath.Join(mountsDir(), testVolumeID+".json")).To(BeAnExistingFile())
+
+			unmount(d, nameA)
+			Expect(d.volumes).To(BeEmpty())
+			Expect(persisted()).To(BeEmpty())
+			Expect(filepath.Join(mountsDir(), testVolumeID)).NotTo(BeADirectory())
+			Expect(filepath.Join(mountsDir(), testVolumeID+".json")).NotTo(BeAnExistingFile())
+			Expect(listed(d)).To(BeEmpty())
+
+			mount(d, nameB)
+			Expect(clients.count()).To(Equal(2))
+			Expect(persisted()).To(HaveKey(testVolumeID))
+		})
+
+		It("keeps the volume while another container still holds a reference", func() {
+			d := start()
+			mount(d, nameA)
+			mount(d, nameB)
+			unmount(d, nameA)
+			Expect(d.volumes).To(HaveKey(testVolumeID))
+			Expect(clients.client(0).SignalCallCount()).To(BeZero())
+			unmount(d, nameB)
+			Expect(d.volumes).To(BeEmpty())
+		})
+
+		It("keeps a volume that a container created and has not yet mounted", func() {
+			d := start()
+			mount(d, nameA)
+			Expect(callHandler(d.handleCreate, createRequest{Name: nameB, Opts: map[string]any{"subdir": testSubdir}})["Err"]).To(BeEmpty())
+			unmount(d, nameA)
+			Expect(d.volumes).To(HaveKey(testVolumeID))
+			Expect(callHandler(d.handleMount, nameRequest{Name: nameB})["Err"]).To(BeEmpty())
+			Expect(d.volumes[testVolumeID].references()).To(Equal(1))
+		})
+
+		It("forgets a volume whose container created it and then unmounted without mounting", func() {
+			d := start()
+			Expect(callHandler(d.handleCreate, createRequest{Name: nameA, Opts: map[string]any{"subdir": testSubdir}})["Err"]).To(BeEmpty())
+			Expect(d.volumes).To(HaveKey(testVolumeID))
+			unmount(d, nameA)
+			Expect(d.volumes).To(BeEmpty())
+		})
+
+		It("forgets an idle volume when the rep's purge unmounts it", func() {
+			d := start()
+			d.volumes[testVolumeID] = &volume{Subdir: testSubdir}
+			Expect(d.save()).To(Succeed())
+			Expect(os.MkdirAll(filepath.Join(mountsDir(), testVolumeID), 0755)).To(Succeed())
+			Expect(listed(d)).To(HaveLen(1))
+			unmount(d, testVolumeID)
+			Expect(d.volumes).To(BeEmpty())
+			Expect(persisted()).To(BeEmpty())
+			Expect(filepath.Join(mountsDir(), testVolumeID)).NotTo(BeADirectory())
+		})
+
+		It("drops stale volumes and their mount files at startup but keeps volumes with plain-name references", func() {
+			other := "0f0f3e4b-1c5d-4e2a-9b7f-2d8c6a4e1b3c"
+			before := start()
+			mount(before, nameA)
+			Expect(callHandler(before.handleCreate, createRequest{Name: other, Opts: map[string]any{"subdir": "/cf-volumes/" + other}})["Err"]).To(BeEmpty())
+			Expect(callHandler(before.handleMount, nameRequest{Name: other})["Err"]).To(BeEmpty())
+			before.unmountAll()
+			Expect(persisted()).To(HaveLen(2))
+
+			after := start()
+			Expect(after.volumes).To(HaveLen(1))
+			Expect(after.volumes).To(HaveKey(other))
+			Expect(persisted()).To(HaveLen(1))
+			Expect(filepath.Join(mountsDir(), testVolumeID)).NotTo(BeADirectory())
+			Expect(filepath.Join(mountsDir(), testVolumeID+".json")).NotTo(BeAnExistingFile())
+			Expect(filepath.Join(mountsDir(), other)).To(BeADirectory())
+		})
 	})
 })

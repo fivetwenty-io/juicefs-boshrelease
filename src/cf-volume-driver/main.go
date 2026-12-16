@@ -45,13 +45,24 @@ const (
 // busy is set while either is in progress and is closed when it ends. Other
 // requests for the same volume wait for it, while requests for other volumes
 // go ahead. A busy volume never has a client in proc.
+//
+// Volman sends a Create before every Mount and never sends a Remove, so an
+// Unmount is the only signal that a volume is finished. The driver forgets a
+// volume, along with its state and mount files, once it is idle. A volume is
+// idle when it has no reference, no client, no start or stop in progress, and
+// no Create still waiting for its Mount. creating and legacyCreating track
+// those Creates in memory, so that a Mount that follows its Create by a few
+// milliseconds still finds the volume even when another container's Unmount
+// ran in between.
 type volume struct {
-	Subdir     string
-	Mountpoint string
-	containers map[string]struct{}
-	legacyRefs int
-	proc       *mountProcess
-	busy       chan struct{}
+	Subdir         string
+	Mountpoint     string
+	containers     map[string]struct{}
+	legacyRefs     int
+	creating       map[string]struct{}
+	legacyCreating int
+	proc           *mountProcess
+	busy           chan struct{}
 }
 
 // mountProcess is one foreground JuiceFS client. exited is closed once the
@@ -401,9 +412,52 @@ func (d *driver) recoverMounts() error {
 				return fmt.Errorf("recover stale JuiceFS mount %s: %w", id, err)
 			}
 		}
-		v.proc, v.Mountpoint, v.containers = nil, "", nil
+		v.proc, v.Mountpoint, v.containers, v.creating, v.legacyCreating = nil, "", nil, nil, 0
 	}
+	d.forgetIdleVolumes()
 	return d.save()
+}
+
+// forgetIdleVolumes drops every volume that nothing references. Right after a
+// start no request has run yet, so such a volume is one that an earlier driver
+// kept after its last container left. Volman creates a volume again before it
+// mounts it.
+func (d *driver) forgetIdleVolumes() {
+	for id, v := range d.volumes {
+		if v.idle() {
+			delete(d.volumes, id)
+			d.removeMountFiles(id)
+		}
+	}
+}
+
+// removeMountFiles deletes the volume's mountpoint directory and its client
+// configuration. The directory goes with os.Remove, which refuses a directory
+// that is not empty or is still a mountpoint, so a live or stale mount is
+// never traversed. The cache directory stays, because a later client for the
+// same volume reuses it.
+func (d *driver) removeMountFiles(id string) {
+	for _, path := range []string{filepath.Join(d.mountRoot, id), filepath.Join(d.mountRoot, id+".json")} {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			log.Printf("volume driver: remove %s: %v", path, err)
+		}
+	}
+}
+
+// forgetIfIdle forgets the volume when it is idle. The caller holds d.mu. A
+// volume whose client is starting or stopping is busy and stays, and the
+// request that ends the start or stop calls forgetIfIdle again.
+func (d *driver) forgetIfIdle(id string, v *volume) {
+	if d.volumes[id] != v || !v.idle() {
+		return
+	}
+	delete(d.volumes, id)
+	if err := d.save(); err != nil {
+		d.volumes[id] = v
+		log.Printf("volume driver: forget volume %s: %v", id, err)
+		return
+	}
+	d.removeMountFiles(id)
 }
 
 func (d *driver) save() error {
@@ -468,6 +522,7 @@ func (d *driver) handleCreate(w http.ResponseWriter, r *http.Request) {
 		write(w, errorResponse{Err: err.Error()})
 		return
 	}
+	d.volumes[ref.id].expectMount(ref)
 	write(w, errorResponse{})
 }
 
@@ -488,6 +543,7 @@ func (d *driver) handleMount(w http.ResponseWriter, r *http.Request) {
 		write(w, mountResponse{Err: "volume must be created before it is mounted"})
 		return
 	}
+	v.mountArrived(ref)
 	if v.proc != nil && v.proc.hasExited() {
 		// The client exited on its own and its mount is dead. A fresh client
 		// replaces it instead of handing the dead mount to another container.
@@ -496,12 +552,14 @@ func (d *driver) handleMount(w http.ResponseWriter, r *http.Request) {
 	}
 	if v.proc == nil {
 		if err := d.startClient(ref.id, v); err != nil {
+			d.forgetIfIdle(ref.id, v)
 			write(w, mountResponse{Err: err.Error()})
 			return
 		}
 	}
 	if err := d.addReference(v, ref); err != nil {
 		d.releaseIfUnused(ref.id, v)
+		d.forgetIfIdle(ref.id, v)
 		write(w, mountResponse{Err: err.Error()})
 		return
 	}
@@ -712,9 +770,11 @@ func (d *driver) handleUnmount(w http.ResponseWriter, r *http.Request) {
 		write(w, errorResponse{Err: err.Error()})
 		return
 	}
+	v.mountAbandoned(ref)
 	if held {
 		d.releaseIfUnused(ref.id, v)
 	}
+	d.forgetIfIdle(ref.id, v)
 	write(w, errorResponse{})
 }
 
@@ -871,6 +931,41 @@ func (p *mountProcess) hasExited() bool {
 }
 
 func (v *volume) references() int { return len(v.containers) + v.legacyRefs }
+
+// idle reports whether nothing needs the volume. The caller holds d.mu.
+func (v *volume) idle() bool {
+	return v.busy == nil && v.proc == nil && v.references() == 0 && len(v.creating) == 0 && v.legacyCreating == 0
+}
+
+// expectMount records a Create whose Mount has not arrived yet.
+func (v *volume) expectMount(ref volumeRef) {
+	if ref.container == "" {
+		v.legacyCreating++
+		return
+	}
+	if v.creating == nil {
+		v.creating = map[string]struct{}{}
+	}
+	v.creating[ref.container] = struct{}{}
+}
+
+// mountArrived settles the Create that the request's Mount follows.
+func (v *volume) mountArrived(ref volumeRef) {
+	if ref.container == "" {
+		v.legacyCreating = max(0, v.legacyCreating-1)
+		return
+	}
+	delete(v.creating, ref.container)
+}
+
+// mountAbandoned settles a Create that a container will not follow with a
+// Mount, because it sent an Unmount instead. Plain names cannot be told apart,
+// so their Creates settle only when a Mount arrives or the driver restarts.
+func (v *volume) mountAbandoned(ref volumeRef) {
+	if ref.container != "" {
+		delete(v.creating, ref.container)
+	}
+}
 
 func (v *volume) holds(container string) bool {
 	_, ok := v.containers[container]

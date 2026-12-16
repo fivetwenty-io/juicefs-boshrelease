@@ -212,6 +212,45 @@ var _ = Describe("Launching JuiceFS", func() {
 			Expect(args).To(ContainElements("--backup-meta", "3600"))
 		})
 	})
+	Describe("metrics address", func() {
+		It("leaves the JuiceFS default in place when none is set", func() {
+			Expect(launch("mount")).To(Succeed())
+			_, args, _, _ := runner.RunArgsForCall(0)
+			Expect(args).NotTo(ContainElement("--metrics"))
+		})
+		It("passes the configured address", func() {
+			cfg.Volume.MetricsAddress = "127.0.0.1:9569"
+			Expect(launch("mount")).To(Succeed())
+			_, args, _, _ := runner.RunArgsForCall(0)
+			Expect(args).To(ContainElements("--metrics", "127.0.0.1:9569"))
+		})
+		It("leaves the flag out of other modes", func() {
+			cfg.Volume.MetricsAddress = "127.0.0.1:9569"
+			Expect(launch("format")).To(Succeed())
+			Expect(launch("quota", "/cf-volumes/instance", "2", "100")).To(Succeed())
+			for call := 0; call < runner.RunCallCount(); call++ {
+				_, args, _, _ := runner.RunArgsForCall(call)
+				Expect(args).NotTo(ContainElement("--metrics"))
+			}
+		})
+		DescribeTable("rejects an address that is not host and port", func(address string) {
+			cfg.Volume.MetricsAddress = address
+			Expect(launch("mount")).To(MatchError(MatchRegexp("invalid metrics address")))
+			Expect(runner.RunCallCount()).To(BeZero())
+		},
+			Entry("no port", "127.0.0.1"),
+			Entry("port not a number", "127.0.0.1:metrics"),
+			Entry("port out of range", "127.0.0.1:70000"),
+			Entry("port zero", "127.0.0.1:0"),
+			Entry("a flag in disguise", "--no-bgjob"),
+		)
+		It("reads the address from the rendered configuration", func() {
+			Expect(os.WriteFile(path, []byte(`{"metadata":{"type":"postgres","host":"database.internal","user":"identity","database":"juicefs"},"storage":{"type":"wasb","bucket":"https://container.blob.core.windows.net","access_key":"account"},"volume":{"name":"volume","mountPoint":"/mount","metricsAddress":"127.0.0.1:9569"}}`), 0600)).To(Succeed())
+			Expect(runWith("mount", path, runner, signals, func() error { return nil })).To(Succeed())
+			_, args, _, _ := runner.RunArgsForCall(0)
+			Expect(args).To(ContainElements("--metrics", "127.0.0.1:9569"))
+		})
+	})
 	Describe("compression of an existing filesystem", func() {
 		var logs *bytes.Buffer
 		BeforeEach(func() {

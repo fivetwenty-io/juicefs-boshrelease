@@ -18,6 +18,9 @@
   raise 'juicefs.volume.background_jobs must be true or false' unless [true, false].include?(background_jobs)
   backup_meta = p('juicefs.volume.backup_meta')
   raise 'juicefs.volume.backup_meta must be 0 or an integer from 300 to 31536000' unless backup_meta.is_a?(Integer) && (backup_meta == 0 || backup_meta.between?(300, 31536000))
+  metrics_address = p('juicefs.volume.metrics_address')
+  port = metrics_address.is_a?(String) && metrics_address.match(/\A[^:\s]+:(\d{1,5})\z/) && $1.to_i
+  raise 'juicefs.volume.metrics_address must be empty or host:port with a port from 1 to 65535' unless metrics_address == '' || (port && port.between?(1, 65535))
   if_link('azure_postgres_proxy') do |proxy|
     raise 'Azure PostgreSQL proxy requires postgres metadata without a password' unless metadata['type'] == 'postgres' && metadata.fetch('password', '').empty?
     raise 'Azure PostgreSQL proxy must be colocated' unless proxy.instances.any? { |instance| instance.id == spec.id }
@@ -26,6 +29,6 @@
   config = {
     metadata: metadata,
     storage: storage.merge('caFile' => '/var/vcap/jobs/juicefs-volume/config/webdav-ca.crt'),
-    volume: {name: name, mountPoint: p('juicefs.volume.mount_point'), cacheDir: '/var/vcap/data/juicefs-volume/cache', subdir: '', trashDays: trash_days, compression: compression, noBGJob: !background_jobs, backupMeta: backup_meta}
+    volume: {name: name, mountPoint: p('juicefs.volume.mount_point'), cacheDir: '/var/vcap/data/juicefs-volume/cache', subdir: '', trashDays: trash_days, compression: compression, noBGJob: !background_jobs, backupMeta: backup_meta, metricsAddress: metrics_address}
   }
 %><%= JSON.generate(config) %>

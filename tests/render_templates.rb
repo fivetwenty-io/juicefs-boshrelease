@@ -376,6 +376,37 @@ class MetadataBackupTemplatesTest < Minitest::Test
   end
 end
 
+class MetricsAddressTemplatesTest < Minitest::Test
+  METADATA = {'type' => 'postgres', 'host' => 'database.internal', 'database' => 'juicefs', 'user' => 'identity', 'password' => 'secret'}
+  STORAGE = {'type' => 's3', 'bucket' => 'https://objects.example.com/juicefs', 'access_key' => 'key', 'secret_key' => 'secret'}
+
+  def render_mounter(properties = {})
+    props = {'juicefs.metadata' => METADATA, 'juicefs.storage' => STORAGE}.merge(properties)
+    JSON.parse(RenderContext.new('juicefs-volume', props).render('juicefs-volume', 'config.json.erb'))['volume']
+  end
+
+  def test_the_address_is_empty_by_default
+    assert_equal '', render_mounter['metricsAddress']
+    assert_equal '', render_mounter('juicefs.volume.metrics_address' => nil)['metricsAddress']
+  end
+
+  def test_passes_the_configured_address
+    assert_equal '127.0.0.1:9569', render_mounter('juicefs.volume.metrics_address' => '127.0.0.1:9569')['metricsAddress']
+  end
+
+  def test_rejects_values_that_are_not_host_and_port
+    [9569, true, '127.0.0.1', '127.0.0.1:metrics', '127.0.0.1:0', '127.0.0.1:65536', '--no-bgjob'].each do |address|
+      assert_raises(RuntimeError, "metrics_address #{address.inspect}") { render_mounter('juicefs.volume.metrics_address' => address) }
+    end
+  end
+
+  def test_the_volume_driver_has_no_metrics_address
+    spec = YAML.safe_load(File.read(File.join(__dir__, '..', 'jobs', 'juicefs-volume-driver', 'spec')))
+    refute spec['properties'].key?('juicefs.volume.metrics_address')
+    refute spec['properties'].key?('juicefs.driver.metrics_address')
+  end
+end
+
 class BrokerControlScriptTest < Minitest::Test
   # Renders ctl for the broker and runs it against stand-ins for findmnt, setsid,
   # and the broker binary, with every path redirected into a temporary directory.

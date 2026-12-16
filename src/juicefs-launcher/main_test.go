@@ -304,6 +304,102 @@ var _ = Describe("Launching JuiceFS", func() {
 			Expect(launch("format")).To(Succeed())
 		})
 	})
+	Describe("encryption at rest", func() {
+		const metaURL = "postgres://identity:@database.internal:5432/juicefs"
+		const passphrase = "rsa-passphrase"
+		var logs *bytes.Buffer
+		BeforeEach(func() {
+			logs = &bytes.Buffer{}
+			log.SetOutput(logs)
+			DeferCleanup(func() { log.SetOutput(os.Stderr) })
+			cfg.Encryption.RSAKeyFile = "/var/vcap/jobs/juicefs-volume/config/encryption-rsa-key.pem"
+			cfg.Encryption.Algo = "chacha20-rsa"
+			cfg.Encryption.Passphrase = passphrase
+			runner.OutputReturns([]byte(`{"Name":"volume","EncryptKey":"removed","EncryptAlgo":"chacha20-rsa"}`), nil)
+		})
+		It("formats a new filesystem with the key file and algorithm, and never the key or passphrase", func() {
+			Expect(launch("format")).To(Succeed())
+			_, args, _, _ := runner.RunArgsForCall(0)
+			Expect(args).To(Equal([]string{"--no-agent", "format", "--no-update", "--storage", "wasb", "--bucket", cfg.Storage.Bucket, "--encrypt-rsa-key", cfg.Encryption.RSAKeyFile, "--encrypt-algo", "chacha20-rsa", metaURL, "volume"}))
+			_, args, _, _ = runner.RunArgsForCall(1)
+			Expect(args).NotTo(ContainElement("--encrypt-rsa-key"))
+			Expect(args).NotTo(ContainElement("--encrypt-algo"))
+			Expect(logs.String()).To(BeEmpty())
+		})
+		It("leaves the algorithm to JuiceFS when only the key is configured", func() {
+			cfg.Encryption.Algo = ""
+			runner.OutputReturns([]byte(`{"Name":"volume","EncryptKey":"removed","EncryptAlgo":"aes256gcm-rsa"}`), nil)
+			Expect(launch("format")).To(Succeed())
+			_, args, _, _ := runner.RunArgsForCall(0)
+			Expect(args).To(ContainElements("--encrypt-rsa-key", cfg.Encryption.RSAKeyFile))
+			Expect(args).NotTo(ContainElement("--encrypt-algo"))
+			Expect(logs.String()).To(BeEmpty())
+		})
+		It("gives the passphrase to every juicefs run through the environment only", func() {
+			Expect(launch("format")).To(Succeed())
+			Expect(launch("mount")).To(Succeed())
+			Expect(launch("quota", "/cf-volumes/instance", "2", "100")).To(Succeed())
+			Expect(launch("admin", "gc")).To(Succeed())
+			Expect(runner.RunCallCount()).To(Equal(5))
+			for call := 0; call < runner.RunCallCount(); call++ {
+				_, args, env, _ := runner.RunArgsForCall(call)
+				Expect(env).To(ContainElement("JFS_RSA_PASSPHRASE=" + passphrase))
+				Expect(strings.Join(args, " ")).NotTo(ContainSubstring(passphrase))
+			}
+			_, args, env, _ := runner.OutputArgsForCall(0)
+			Expect(env).To(ContainElement("JFS_RSA_PASSPHRASE=" + passphrase))
+			Expect(strings.Join(args, " ")).NotTo(ContainSubstring(passphrase))
+			Expect(logs.String()).NotTo(ContainSubstring(passphrase))
+		})
+		It("clears an inherited passphrase when none is configured", func() {
+			GinkgoT().Setenv("JFS_RSA_PASSPHRASE", "inherited")
+			cfg.Encryption.RSAKeyFile, cfg.Encryption.Algo, cfg.Encryption.Passphrase = "", "", ""
+			Expect(launch("mount")).To(Succeed())
+			// exec keeps the last value of a repeated variable.
+			_, _, env, _ := runner.RunArgsForCall(0)
+			last := ""
+			for _, variable := range env {
+				if strings.HasPrefix(variable, "JFS_RSA_PASSPHRASE=") {
+					last = variable
+				}
+			}
+			Expect(last).To(Equal("JFS_RSA_PASSPHRASE="))
+		})
+		It("reads the encryption settings from the rendered configuration", func() {
+			Expect(os.WriteFile(path, []byte(`{"metadata":{"type":"postgres","host":"database.internal","user":"identity","database":"juicefs"},"storage":{"type":"wasb","bucket":"https://container.blob.core.windows.net","access_key":"account"},"encryption":{"rsaKeyFile":"/key.pem","algo":"aes256gcm-rsa","passphrase":"from-file"},"volume":{"name":"volume","mountPoint":"/mount"}}`), 0600)).To(Succeed())
+			runner.OutputReturns([]byte(`{"EncryptKey":"removed","EncryptAlgo":"aes256gcm-rsa"}`), nil)
+			Expect(runWith("format", path, runner, signals, nil)).To(Succeed())
+			_, args, env, _ := runner.RunArgsForCall(0)
+			Expect(args).To(ContainElements("--encrypt-rsa-key", "/key.pem", "--encrypt-algo", "aes256gcm-rsa"))
+			Expect(env).To(ContainElement("JFS_RSA_PASSPHRASE=from-file"))
+		})
+		It("logs one line when an existing filesystem is not encrypted", func() {
+			runner.OutputReturns([]byte(`{"Name":"volume","EncryptAlgo":"aes256gcm-rsa"}`), nil)
+			Expect(launch("format")).To(Succeed())
+			Expect(logs.String()).To(ContainSubstring(`configured encryption "chacha20-rsa" differs from the existing filesystem's encryption "none"; the filesystem keeps "none" because JuiceFS cannot change encryption after format`))
+			Expect(strings.Count(logs.String(), "\n")).To(Equal(1))
+		})
+		It("logs one line when an existing filesystem uses another algorithm", func() {
+			runner.OutputReturns([]byte(`{"Name":"volume","EncryptKey":"removed","EncryptAlgo":"aes256gcm-rsa"}`), nil)
+			Expect(launch("format")).To(Succeed())
+			Expect(logs.String()).To(ContainSubstring(`configured encryption "chacha20-rsa" differs from the existing filesystem's encryption "aes256gcm-rsa"`))
+		})
+		It("does not compare encryption when no key is configured", func() {
+			cfg.Encryption.RSAKeyFile, cfg.Encryption.Algo = "", ""
+			Expect(launch("format")).To(Succeed())
+			Expect(runner.OutputCallCount()).To(BeZero())
+		})
+		DescribeTable("rejects settings JuiceFS cannot use before running anything", func(keyFile, algo, message string) {
+			cfg.Encryption.RSAKeyFile, cfg.Encryption.Algo = keyFile, algo
+			err := launch("format")
+			Expect(err).To(MatchError(message))
+			Expect(err.Error()).NotTo(ContainSubstring(passphrase))
+			Expect(runner.RunCallCount()).To(BeZero())
+		},
+			Entry("unknown algorithm", "/key.pem", "aes128", `invalid encryption algorithm "aes128": want aes256gcm-rsa or chacha20-rsa`),
+			Entry("algorithm without a key", "", "aes256gcm-rsa", `encryption algorithm "aes256gcm-rsa" needs an RSA key file`),
+		)
+	})
 	Describe("bandwidth limits", func() {
 		const metaURL = "postgres://identity:@database.internal:5432/juicefs"
 		limit := func(n int64) *int64 { return &n }

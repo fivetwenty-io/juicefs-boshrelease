@@ -218,12 +218,20 @@ var _ = Describe("Volume lifecycle", func() {
 	})
 	It("creates private mount overrides and cleans them up", func() {
 		path := filepath.Join(GinkgoT().TempDir(), "base.json")
-		Expect(os.WriteFile(path, []byte(`{"volume":{"subdir":"`+testSubdir+`"}}`), 0600)).To(Succeed())
+		Expect(os.WriteFile(path, []byte(`{"encryption":{"passphrase":"rsa-passphrase"},"volume":{"subdir":"`+testSubdir+`"}}`), 0600)).To(Succeed())
 		override, cleanup, err := writeMountOverride(path, "/mount", "/cache")
 		Expect(err).NotTo(HaveOccurred())
+		info, err := os.Stat(override)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(info.Mode().Perm()).To(Equal(os.FileMode(0600)))
 		contents, err := os.ReadFile(override)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(string(contents)).To(ContainSubstring(testSubdir))
+		var config struct {
+			Encryption struct{ Passphrase string } `json:"encryption"`
+		}
+		Expect(json.Unmarshal(contents, &config)).To(Succeed())
+		Expect(config.Encryption.Passphrase).To(Equal("rsa-passphrase"))
 		cleanup()
 		Expect(override).NotTo(BeAnExistingFile())
 		Expect(os.WriteFile(path, []byte(`{}`), 0600)).To(Succeed())

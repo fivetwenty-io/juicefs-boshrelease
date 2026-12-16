@@ -79,7 +79,10 @@ class FakeLink
     @instances = [OpenStruct.new(id: id)]
   end
 
-  def p(name)
+  # Like BOSH, a default given here applies when the provider does not
+  # share the property.
+  def p(name, *default)
+    return default.first if !@properties.key?(name) && !default.empty?
     @properties.fetch(name)
   end
 end
@@ -378,6 +381,104 @@ class QuotaTemplatesTest < Minitest::Test
     [-1, '100', 1.5, false].each do |inodes|
       assert_raises(RuntimeError, "inodes #{inodes.inspect}") { render_volume('juicefs.volume.inodes' => inodes) }
       assert_raises(RuntimeError, "inodes #{inodes.inspect}") { render_format('juicefs.volume.inodes' => inodes) }
+    end
+  end
+end
+
+class EncryptionTemplatesTest < Minitest::Test
+  include VolumeSettingsRendering
+
+  KEY = "-----BEGIN PRIVATE KEY-----\nTUlJRWZha2U=\n-----END PRIVATE KEY-----\n"
+  ENCRYPTED_KEYS = [
+    "-----BEGIN ENCRYPTED PRIVATE KEY-----\nTUlJRWZha2U=\n-----END ENCRYPTED PRIVATE KEY-----\n",
+    "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,00\n\nTUlJRWZha2U=\n-----END RSA PRIVATE KEY-----\n"
+  ]
+
+  def render_job(job, properties = {}, links = {})
+    context = if job == 'format-volume'
+      database = FakeLink.new({'databases.port' => 5432, 'databases.roles' => [{'name' => 'juicefs', 'password' => 'secret'}]})
+      database.instances.first.address = '10.0.0.4'
+      blobstore = FakeLink.new({'blobstore.hostname' => 'blobstore.internal', 'blobstore.port' => 4443, 'blobstore.admin_users' => [{'username' => 'juicefs', 'password' => 'secret'}]})
+      RenderContext.new(job, properties, {'postgres' => database, 'blobstore' => blobstore})
+    else
+      props = links.key?('juicefs_volume') ? properties : {'juicefs.metadata' => METADATA, 'juicefs.storage' => STORAGE}.merge(properties)
+      RenderContext.new(job, props, links)
+    end
+    [JSON.parse(context.render(job, 'config.json.erb')), context.render(job, 'encryption-rsa-key.pem.erb')]
+  end
+
+  def provider_link(properties = {})
+    FakeLink.new({'juicefs.metadata' => METADATA, 'juicefs.storage' => STORAGE, 'juicefs.volume.name' => 'volume'}.merge(properties))
+  end
+
+  def render_driver(link)
+    JSON.parse(RenderContext.new('juicefs-volume-driver', {}, {'juicefs_volume' => link}).render('juicefs-volume-driver', 'config.json.erb'))
+  end
+
+  def test_filesystems_are_not_encrypted_by_default
+    %w[juicefs-volume format-volume].each do |job|
+      config, key = render_job(job)
+      refute config.key?('encryption'), job
+      assert_equal '', key
+    end
+    refute render_driver(provider_link).key?('encryption')
+  end
+
+  def test_format_jobs_render_the_key_to_a_file_and_name_it_in_the_config
+    props = {'juicefs.encryption.rsa_key' => KEY, 'juicefs.encryption.passphrase' => 'rsa-passphrase'}
+    %w[juicefs-volume format-volume].each do |job|
+      config, key = render_job(job, props)
+      assert_equal KEY, key
+      assert_equal({'rsaKeyFile' => "/var/vcap/jobs/#{job}/config/encryption-rsa-key.pem", 'algo' => 'aes256gcm-rsa', 'passphrase' => 'rsa-passphrase'}, config['encryption'])
+      refute_includes JSON.generate(config), 'TUlJRWZha2U='
+    end
+    config, = render_job('format-volume', props.merge('juicefs.encryption.algo' => 'chacha20-rsa'))
+    assert_equal 'chacha20-rsa', config['encryption']['algo']
+  end
+
+  def test_an_unencrypted_key_needs_no_passphrase
+    config, = render_job('juicefs-volume', 'juicefs.encryption.rsa_key' => KEY)
+    assert_equal({'rsaKeyFile' => '/var/vcap/jobs/juicefs-volume/config/encryption-rsa-key.pem', 'algo' => 'aes256gcm-rsa'}, config['encryption'])
+  end
+
+  def test_a_mounter_with_only_a_passphrase_can_mount_an_encrypted_filesystem
+    config, key = render_job('juicefs-volume', 'juicefs.encryption.passphrase' => 'rsa-passphrase')
+    assert_equal({'passphrase' => 'rsa-passphrase'}, config['encryption'])
+    assert_equal '', key
+  end
+
+  def test_linked_mounters_and_drivers_take_the_passphrase_from_the_provider
+    link = provider_link('juicefs.encryption.passphrase' => 'rsa-passphrase')
+    config, = render_job('juicefs-volume', {}, {'juicefs_volume' => link})
+    assert_equal({'passphrase' => 'rsa-passphrase'}, config['encryption'])
+    assert_equal({'passphrase' => 'rsa-passphrase'}, render_driver(link)['encryption'])
+    assert_raises(RuntimeError) { render_job('juicefs-volume', {'juicefs.encryption.passphrase' => 'other'}, {'juicefs_volume' => link}) }
+  end
+
+  def test_rejects_settings_juicefs_cannot_use_without_printing_them
+    ['not a key', "-----BEGIN CERTIFICATE-----\nTUlJRWZha2U=\n-----END CERTIFICATE-----\n", 1].each do |key|
+      %w[juicefs-volume format-volume].each do |job|
+        error = assert_raises(RuntimeError, "#{job} rsa_key #{key.inspect}") { render_job(job, 'juicefs.encryption.rsa_key' => key) }
+        refute_includes error.message, 'TUlJRWZha2U='
+      end
+    end
+    ENCRYPTED_KEYS.each do |key|
+      %w[juicefs-volume format-volume].each do |job|
+        error = assert_raises(RuntimeError, job) { render_job(job, 'juicefs.encryption.rsa_key' => key) }
+        refute_includes error.message, 'TUlJRWZha2U='
+        config, = render_job(job, 'juicefs.encryption.rsa_key' => key, 'juicefs.encryption.passphrase' => 'rsa-passphrase')
+        assert_equal 'rsa-passphrase', config['encryption']['passphrase']
+      end
+    end
+    ['aes128', '', 1].each do |algo|
+      %w[juicefs-volume format-volume].each do |job|
+        assert_raises(RuntimeError, "#{job} algo #{algo.inspect}") { render_job(job, 'juicefs.encryption.rsa_key' => KEY, 'juicefs.encryption.algo' => algo) }
+      end
+    end
+    [1, true].each do |passphrase|
+      %w[juicefs-volume format-volume].each do |job|
+        assert_raises(RuntimeError, "#{job} passphrase #{passphrase.inspect}") { render_job(job, 'juicefs.encryption.passphrase' => passphrase) }
+      end
     end
   end
 end

@@ -9,6 +9,18 @@
     storage = volume.p('juicefs.storage')
     name = volume.p('juicefs.volume.name')
   end
+  rsa_key = p('juicefs.encryption.rsa_key')
+  raise 'juicefs.encryption.rsa_key must be empty or a PEM private key' unless rsa_key.is_a?(String) && (rsa_key.empty? || rsa_key.match?(/-----BEGIN [A-Z ]*PRIVATE KEY-----/))
+  encrypt_algo = p('juicefs.encryption.algo')
+  raise 'juicefs.encryption.algo must be aes256gcm-rsa or chacha20-rsa' unless ['aes256gcm-rsa', 'chacha20-rsa'].include?(encrypt_algo)
+  passphrase = p('juicefs.encryption.passphrase')
+  raise 'juicefs.encryption.passphrase must be a string' unless passphrase.is_a?(String)
+  if_link('juicefs_volume') do |volume|
+    raise 'linked volume takes juicefs.encryption.passphrase from the juicefs_volume link' unless passphrase.empty?
+    passphrase = volume.p('juicefs.encryption.passphrase', '')
+  end
+  raise 'juicefs.encryption.passphrase is required for an encrypted juicefs.encryption.rsa_key' if passphrase.empty? && rsa_key.match?(/ENCRYPTED/)
+
   raise 'JuiceFS metadata and storage settings are required' if metadata.empty? || storage.empty?
   trash_days = p('juicefs.volume.trash_days')
   raise 'juicefs.volume.trash_days must be an integer from 0 to 36500' unless trash_days.is_a?(Integer) && trash_days.between?(0, 36500)
@@ -41,4 +53,8 @@
   config[:volume].merge!(blockSizeKiB: block_size, hashPrefix: hash_prefix)
   config[:volume].merge!({capacityGiB: capacity, inodes: inodes}.compact)
   config[:volume].merge!({uploadLimitMbps: upload_limit, downloadLimitMbps: download_limit}.compact)
+  encryption = {}
+  encryption.merge!(rsaKeyFile: '/var/vcap/jobs/juicefs-volume/config/encryption-rsa-key.pem', algo: encrypt_algo) unless rsa_key.empty?
+  encryption[:passphrase] = passphrase unless passphrase.empty?
+  config[:encryption] = encryption unless encryption.empty?
 %><%= JSON.generate(config) %>

@@ -53,6 +53,14 @@ type config struct {
 		// cannot change it on an existing filesystem. Without it, JuiceFS
 		// picks its default.
 		Compression string `json:"compression"`
+		// BlockSizeKiB is the block size of a new filesystem. JuiceFS cannot
+		// change it on an existing filesystem. Without it, JuiceFS picks its
+		// default.
+		BlockSizeKiB *int `json:"blockSizeKiB"`
+		// HashPrefix adds a hash prefix to the object names of a new
+		// filesystem, which spreads load on object stores that shard by key
+		// prefix. JuiceFS cannot change it on an existing filesystem.
+		HashPrefix *bool `json:"hashPrefix"`
 		// NoBGJob turns off the client's background jobs (trash expiry, slice
 		// cleanup, and stale session cleanup) for a mount that must not own them.
 		NoBGJob bool `json:"noBGJob"`
@@ -66,13 +74,20 @@ const maxTrashDays = 36500
 // compressions are the algorithms JuiceFS accepts for format --compress.
 var compressions = []string{"lz4", "zstd", "none"}
 
-// formatSettings validates the trash retention and compression for a format.
+// JuiceFS rounds a block size down to a power of two and clamps it to this
+// range, so the launcher accepts only values that JuiceFS uses as given.
+const minBlockSizeKiB, maxBlockSizeKiB = 64, 16384
+
+// formatSettings validates the settings that a format applies.
 func formatSettings(cfg config) error {
 	if days := cfg.Volume.TrashDays; days != nil && (*days < 0 || *days > maxTrashDays) {
 		return fmt.Errorf("invalid trash days %d: want 0 to %d", *days, maxTrashDays)
 	}
 	if c := cfg.Volume.Compression; c != "" && !slices.Contains(compressions, c) {
 		return fmt.Errorf("invalid compression %q: want lz4, zstd or none", c)
+	}
+	if size := cfg.Volume.BlockSizeKiB; size != nil && (*size < minBlockSizeKiB || *size > maxBlockSizeKiB || *size&(*size-1) != 0) {
+		return fmt.Errorf("invalid block size %d KiB: want a power of two from %d to %d", *size, minBlockSizeKiB, maxBlockSizeKiB)
 	}
 	return nil
 }
@@ -95,6 +110,12 @@ func formatCommands(cfg config, metaURL string) ([][]string, error) {
 	}
 	if cfg.Volume.Compression != "" {
 		format = append(format, "--compress", cfg.Volume.Compression)
+	}
+	if cfg.Volume.BlockSizeKiB != nil {
+		format = append(format, "--block-size", strconv.Itoa(*cfg.Volume.BlockSizeKiB))
+	}
+	if cfg.Volume.HashPrefix != nil && *cfg.Volume.HashPrefix {
+		format = append(format, "--hash-prefix")
 	}
 	commands := [][]string{append(format, metaURL, cfg.Volume.Name)}
 	if cfg.Volume.TrashDays != nil {
@@ -163,23 +184,48 @@ func normalizeCompression(value string) string {
 	return "none"
 }
 
-// reportCompressionDrift logs one line when the configured compression differs
-// from the one the filesystem was formatted with. The check is advisory, so a
-// failure to read the stored settings is logged and never fails the start.
-func reportCompressionDrift(runner command.Runner, configured, metaURL string, env []string, signals <-chan os.Signal) {
+// formatOnly reports whether the configuration sets anything that JuiceFS
+// applies only when it creates a filesystem.
+func formatOnly(cfg config) bool {
+	return cfg.Volume.Compression != "" || cfg.Volume.BlockSizeKiB != nil || cfg.Volume.HashPrefix != nil
+}
+
+// reportDrift logs one line when a configured setting differs from the one the
+// filesystem was formatted with.
+func reportDrift(setting, configured, existing string) {
+	if configured != existing {
+		log.Printf("configured %s %q differs from the existing filesystem's %s %q; the filesystem keeps %q because JuiceFS cannot change %s after format", setting, configured, setting, existing, existing, setting)
+	}
+}
+
+// reportFormatDrift logs one line for each configured setting that JuiceFS
+// applies only at format and that differs from the existing filesystem. A
+// format of an existing filesystem ignores these settings, so the log is the
+// only sign of the difference. The check is advisory, so a failure to read
+// the stored settings is logged and never fails the start.
+func reportFormatDrift(runner command.Runner, cfg config, metaURL string, env []string, signals <-chan os.Signal) {
 	output, err := runner.Output(juicefsBinary, []string{"--no-agent", "config", metaURL}, env, signals)
 	if err != nil {
-		log.Printf("cannot compare compression with the existing filesystem: juicefs config: %v", err)
+		log.Printf("cannot compare format settings with the existing filesystem: juicefs config: %v", err)
 		return
 	}
-	var stored struct{ Compression string }
+	var stored struct {
+		Compression string
+		BlockSize   int
+		HashPrefix  bool
+	}
 	if err := json.Unmarshal(output, &stored); err != nil {
-		log.Printf("cannot compare compression with the existing filesystem: decode juicefs config output: %v", err)
+		log.Printf("cannot compare format settings with the existing filesystem: decode juicefs config output: %v", err)
 		return
 	}
-	configured, existing := normalizeCompression(configured), normalizeCompression(stored.Compression)
-	if configured != existing {
-		log.Printf("configured compression %q differs from the existing filesystem's compression %q; the filesystem keeps %q because JuiceFS cannot change compression after format", configured, existing, existing)
+	if c := cfg.Volume.Compression; c != "" {
+		reportDrift("compression", normalizeCompression(c), normalizeCompression(stored.Compression))
+	}
+	if size := cfg.Volume.BlockSizeKiB; size != nil {
+		reportDrift("block size", fmt.Sprintf("%d KiB", *size), fmt.Sprintf("%d KiB", stored.BlockSize))
+	}
+	if prefix := cfg.Volume.HashPrefix; prefix != nil {
+		reportDrift("hash prefix", strconv.FormatBool(*prefix), strconv.FormatBool(stored.HashPrefix))
 	}
 }
 
@@ -421,8 +467,8 @@ func runWith(mode, configPath string, runner command.Runner, signals <-chan os.S
 	if err := runSequence(runner, commands, env, signals); err != nil {
 		return err
 	}
-	if mode == "format" && cfg.Volume.Compression != "" {
-		reportCompressionDrift(runner, cfg.Volume.Compression, metaURL, env, signals)
+	if mode == "format" && formatOnly(cfg) {
+		reportFormatDrift(runner, cfg, metaURL, env, signals)
 	}
 	return nil
 }

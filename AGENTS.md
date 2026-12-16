@@ -96,7 +96,10 @@ jobs (`juicefs.volume.background_jobs`); cell driver mounts pass `--no-bgjob`
 unless `juicefs.driver.background_jobs` is set. See `docs/space-reclamation.md`
 for how deleted data frees object-store space.
 The launcher's `admin` mode runs `status`, `config`, and `gc` for operators against the
-rendered mount configuration, caps gc at 10 threads, and refuses every other command.
+rendered mount configuration, caps gc at 10 threads, and refuses every other command
+except `rotate-keys`, which applies the configured object store keys to an existing
+filesystem; see `docs/object-store-key-rotation.md`. It is the only launcher action
+that puts the keys on a command line, because `juicefs config` takes them no other way.
 Each mount has its own ephemeral local cache. Configure the per-volume cache on
 Diego cells with `juicefs.driver.cache_size_mib`; see the
 [runtime-config guide](deployment/runtime-configs/README.md#local-read-cache).

@@ -352,17 +352,42 @@ func reportFormatDrift(runner command.Runner, cfg config, metaURL string, env []
 // counts can exhaust DNS lookups against the object store.
 const maxGCThreads = 10
 
+// rotateKeysCommand builds the juicefs config run that replaces the object
+// store keys saved in the metadata of an existing filesystem with the
+// configured ones. JuiceFS reads the keys from the environment only when
+// format creates a filesystem, and config takes new keys only as the
+// --access-key, --secret-key, and --session-token flags, with no file or
+// standard input alternative. The keys are therefore visible in the process
+// list of this VM for the life of this one command. The launcher never logs
+// or prints the command, and it masks the access key that config prints when
+// it reports the change. config passes the storage and bucket with the keys,
+// because it tests the new keys against them before it saves anything, and
+// leaves the saved keys in place when that test fails. config always saves
+// the secret key and session token, so a repeat run, or a run with unchanged
+// keys, saves the same values again.
+func rotateKeysCommand(cfg config, metaURL string) []string {
+	return []string{"--no-agent", "config",
+		"--storage", cfg.Storage.Type, "--bucket", cfg.Storage.Bucket,
+		"--access-key", cfg.Storage.AccessKey, "--secret-key", cfg.Storage.SecretKey,
+		"--session-token", cfg.Storage.SessionToken, metaURL}
+}
+
 // adminCommand builds an operator command against the configured filesystem.
-// It allows the read-only status and config views, and gc with a bounded
-// thread count, so operators need not assemble the metadata URL and secrets
-// themselves.
-func adminCommand(extra []string, metaURL string) ([]string, error) {
+// It allows the read-only status and config views, gc with a bounded thread
+// count, and rotate-keys, which applies the configured object store keys, so
+// operators need not assemble the metadata URL and secrets themselves.
+func adminCommand(extra []string, cfg config, metaURL string) ([]string, error) {
 	if len(extra) == 0 {
-		return nil, fmt.Errorf("admin requires status, config or gc")
+		return nil, fmt.Errorf("admin requires status, config, gc or rotate-keys")
 	}
 	sub, flags := extra[0], extra[1:]
 	args := []string{sub}
 	switch sub {
+	case "rotate-keys":
+		if len(flags) != 0 {
+			return nil, fmt.Errorf("admin rotate-keys takes no arguments; it applies the object store keys from the job configuration")
+		}
+		return rotateKeysCommand(cfg, metaURL), nil
 	case "status":
 		for _, flag := range flags {
 			if flag != "--more" && flag != "-m" {
@@ -402,7 +427,7 @@ func adminCommand(extra []string, metaURL string) ([]string, error) {
 		}
 		args = append(args, "--threads", strconv.Itoa(threads))
 	default:
-		return nil, fmt.Errorf("admin requires status, config or gc, not %q", sub)
+		return nil, fmt.Errorf("admin requires status, config, gc or rotate-keys, not %q", sub)
 	}
 	return append(args, metaURL), nil
 }
@@ -562,7 +587,7 @@ func runWith(mode, configPath string, runner command.Runner, signals <-chan os.S
 		}
 		commands = [][]string{{"quota", "set", "--path", extra[0], "--capacity", extra[1], "--inodes", extra[2], metaURL}}
 	case "admin":
-		args, err := adminCommand(extra, metaURL)
+		args, err := adminCommand(extra, cfg, metaURL)
 		if err != nil {
 			return err
 		}
@@ -592,6 +617,11 @@ func runWith(mode, configPath string, runner command.Runner, signals <-chan os.S
 		}
 	}
 	if err := runSequence(runner, commands, env, signals); err != nil {
+		// config saves nothing unless every check passes, so a failed run
+		// leaves the keys that the filesystem already had.
+		if mode == "admin" && extra[0] == "rotate-keys" {
+			return fmt.Errorf("rotate-keys failed, so the filesystem keeps its current object store keys: juicefs config: %w", err)
+		}
 		return err
 	}
 	if mode == "format" && formatOnly(cfg) {
@@ -602,7 +632,7 @@ func runWith(mode, configPath string, runner command.Runner, signals <-chan os.S
 
 func main() {
 	if len(os.Args) < 3 || (os.Args[1] != "format" && os.Args[1] != "mount" && os.Args[1] != "quota" && os.Args[1] != "admin") {
-		fmt.Fprintln(os.Stderr, "usage: juicefs-launcher format|mount|quota|admin CONFIG.json [PATH CAPACITY INODES | status|config|gc ...]")
+		fmt.Fprintln(os.Stderr, "usage: juicefs-launcher format|mount|quota|admin CONFIG.json [PATH CAPACITY INODES | status|config|gc|rotate-keys ...]")
 		os.Exit(2)
 	}
 	if err := run(os.Args[1], os.Args[2], os.Args[3:]...); err != nil {

@@ -76,6 +76,9 @@ properties:
   juicefs.volume.backup_meta:
     description: Seconds between automatic backups of the filesystem metadata to the object storage (juicefs mount --backup-meta). 0 turns the backups off. JuiceFS runs the backups only on a mount that also runs the background jobs (juicefs.volume.background_jobs), and it refuses any other value under 300. Must be 0 or an integer from 300 to 31536000.
     default: 0
+  juicefs.volume.metrics_address:
+    description: Host and port where the mount exports Prometheus metrics (juicefs mount --metrics), for example 127.0.0.1:9569. Empty leaves the JuiceFS default, which is 127.0.0.1:9567 and which JuiceFS replaces with a random free port when that one is taken. When this address is set and already in use, JuiceFS turns the metrics off without an error, so give each process on the VM its own port. This property exists only on this job, because a Diego cell runs many mounts that would collide on one address.
+    default: ""
   juicefs.volume.mount_point:
     description: FUSE mountpoint on the VM.
     default: /var/vcap/data/juicefs-volume/mount

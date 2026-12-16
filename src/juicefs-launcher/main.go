@@ -81,6 +81,9 @@ type config struct {
 		// BackupMeta is the interval in seconds between metadata backups to the
 		// object storage. 0 turns the backups off.
 		BackupMeta int `json:"backupMeta"`
+		// MetricsAddress is the host and port where the mount exports Prometheus
+		// metrics. Without it, JuiceFS picks its own default.
+		MetricsAddress string `json:"metricsAddress"`
 		// PidFile, when set, is where a mount records the client before the
 		// launcher replaces itself with JuiceFS. The record is one line that
 		// holds the PID, the start time in clock ticks since boot, and the
@@ -119,6 +122,22 @@ func validateBackupMeta(seconds int) error {
 		return nil
 	}
 	return fmt.Errorf("invalid backup meta interval %d: want 0 or %d to %d seconds", seconds, minBackupMetaSeconds, maxBackupMetaSeconds)
+}
+
+// validateMetricsAddress accepts an empty address, which leaves the JuiceFS
+// default in place, or a host and a port from 1 to 65535.
+func validateMetricsAddress(address string) error {
+	if address == "" {
+		return nil
+	}
+	_, port, err := net.SplitHostPort(address)
+	if err == nil {
+		number, parseErr := strconv.ParseUint(port, 10, 16)
+		if parseErr == nil && number > 0 {
+			return nil
+		}
+	}
+	return fmt.Errorf("invalid metrics address %q: want host:port", address)
 }
 
 // compressions are the algorithms JuiceFS accepts for format --compress.
@@ -282,8 +301,6 @@ func validateSquash(value string) error {
 	}
 	return fmt.Errorf("invalid all-squash %q: want <uid>:<gid> with each ID from 1 to 2147483647", value)
 }
-
-// normalizeCompression maps the names JuiceFS accepts onto one spelling.
 
 // normalizeCompression maps the names JuiceFS accepts onto one spelling.
 // JuiceFS omits an empty algorithm from the stored settings, which means none.
@@ -639,6 +656,9 @@ func runWith(mode, configPath string, runner command.Runner, signals <-chan os.S
 		if err := validateBackupMeta(cfg.Volume.BackupMeta); err != nil {
 			return err
 		}
+		if err := validateMetricsAddress(cfg.Volume.MetricsAddress); err != nil {
+			return err
+		}
 		args := []string{"--no-agent", "mount", "--foreground"}
 		// An empty subdir mounts the whole volume, so the flag stays off the
 		// command line instead of passing an empty value.
@@ -654,6 +674,9 @@ func runWith(mode, configPath string, runner command.Runner, signals <-chan os.S
 		}
 		if cfg.Volume.NoBGJob {
 			args = append(args, "--no-bgjob")
+		}
+		if cfg.Volume.MetricsAddress != "" {
+			args = append(args, "--metrics", cfg.Volume.MetricsAddress)
 		}
 		commands = [][]string{append(args, metaURL, cfg.Volume.MountPoint)}
 	case "quota":

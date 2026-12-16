@@ -60,7 +60,7 @@ var _ = Describe("Launching JuiceFS", func() {
 		Expect(launch("format")).To(Succeed())
 		executable, args, env, ch := runner.RunArgsForCall(0)
 		Expect(executable).To(Equal("/var/vcap/packages/juicefs/bin/juicefs"))
-		Expect(args).To(Equal([]string{"format", "--no-update", "--storage", "wasb", "--bucket", cfg.Storage.Bucket, "postgres://identity:@database.internal:5432/juicefs", "volume"}))
+		Expect(args).To(Equal([]string{"--no-agent", "format", "--no-update", "--storage", "wasb", "--bucket", cfg.Storage.Bucket, "postgres://identity:@database.internal:5432/juicefs", "volume"}))
 		Expect(env).To(ContainElements("META_PASSWORD=db-secret", "ACCESS_KEY=account", "SSL_CERT_FILE=/var/vcap/packages/ca-certificates/certs/ca-certificates.crt"))
 		Expect(ch).To(Equal((<-chan os.Signal)(signals)))
 	})
@@ -74,11 +74,11 @@ var _ = Describe("Launching JuiceFS", func() {
 			Expect(runner.RunCallCount()).To(Equal(2))
 			executable, args, env, ch := runner.RunArgsForCall(0)
 			Expect(executable).To(Equal("/var/vcap/packages/juicefs/bin/juicefs"))
-			Expect(args).To(Equal([]string{"format", "--no-update", "--storage", "wasb", "--bucket", cfg.Storage.Bucket, "--trash-days", "0", "--compress", "lz4", metaURL, "volume"}))
+			Expect(args).To(Equal([]string{"--no-agent", "format", "--no-update", "--storage", "wasb", "--bucket", cfg.Storage.Bucket, "--trash-days", "0", "--compress", "lz4", metaURL, "volume"}))
 			Expect(ch).To(Equal((<-chan os.Signal)(signals)))
 			executable, args, configEnv, ch := runner.RunArgsForCall(1)
 			Expect(executable).To(Equal("/var/vcap/packages/juicefs/bin/juicefs"))
-			Expect(args).To(Equal([]string{"config", "--trash-days", "0", "--yes", metaURL}))
+			Expect(args).To(Equal([]string{"--no-agent", "config", "--trash-days", "0", "--yes", metaURL}))
 			Expect(configEnv).To(Equal(env))
 			Expect(configEnv).To(ContainElement("META_PASSWORD=db-secret"))
 			Expect(ch).To(Equal((<-chan os.Signal)(signals)))
@@ -90,7 +90,7 @@ var _ = Describe("Launching JuiceFS", func() {
 			_, args, _, _ := runner.RunArgsForCall(0)
 			Expect(args).To(ContainElements("--trash-days", "7", "--compress", "zstd"))
 			_, args, _, _ = runner.RunArgsForCall(1)
-			Expect(args).To(Equal([]string{"config", "--trash-days", "7", "--yes", metaURL}))
+			Expect(args).To(Equal([]string{"--no-agent", "config", "--trash-days", "7", "--yes", metaURL}))
 		})
 		It("changes nothing about either setting when the configuration omits them", func() {
 			Expect(launch("format")).To(Succeed())
@@ -194,7 +194,7 @@ var _ = Describe("Launching JuiceFS", func() {
 			Expect(runner.OutputCallCount()).To(Equal(1))
 			executable, args, env, ch := runner.OutputArgsForCall(0)
 			Expect(executable).To(Equal("/var/vcap/packages/juicefs/bin/juicefs"))
-			Expect(args).To(Equal([]string{"config", "postgres://identity:@database.internal:5432/juicefs"}))
+			Expect(args).To(Equal([]string{"--no-agent", "config", "postgres://identity:@database.internal:5432/juicefs"}))
 			Expect(env).To(ContainElement("META_PASSWORD=db-secret"))
 			Expect(ch).To(Equal((<-chan os.Signal)(signals)))
 			Expect(logs.String()).To(BeEmpty())
@@ -288,16 +288,21 @@ var _ = Describe("Launching JuiceFS", func() {
 		Entry("uid 0, which JuiceFS replaces with the nobody account", "0:2000", false),
 		Entry("gid 0, which JuiceFS replaces with the nobody account", "2000:0", false),
 	)
-	It("turns off the JuiceFS debug agent for mounts only", func() {
+	It("turns off the JuiceFS debug agent for mounts, formats, and config", func() {
+		cfg.Volume.TrashDays = new(int)
+		cfg.Volume.Compression = "lz4"
+		runner.OutputReturns([]byte(`{"Compression":"lz4"}`), nil)
 		Expect(launch("mount")).To(Succeed())
-		_, args, _, _ := runner.RunArgsForCall(0)
-		// --no-agent is a global option, so it comes before the mount command.
-		Expect(args[:2]).To(Equal([]string{"--no-agent", "mount"}))
 		Expect(launch("format")).To(Succeed())
-		_, args, _, _ = runner.RunArgsForCall(1)
-		Expect(args).NotTo(ContainElement("--no-agent"))
+		// --no-agent is a global option, so it comes before the command.
+		for call, command := range []string{"mount", "format", "config"} {
+			_, args, _, _ := runner.RunArgsForCall(call)
+			Expect(args[:2]).To(Equal([]string{"--no-agent", command}))
+		}
+		_, args, _, _ := runner.OutputArgsForCall(0)
+		Expect(args[:2]).To(Equal([]string{"--no-agent", "config"}))
 		Expect(launch("quota", "/cf-volumes/instance", "2", "100")).To(Succeed())
-		_, args, _, _ = runner.RunArgsForCall(2)
+		_, args, _, _ = runner.RunArgsForCall(3)
 		Expect(args).NotTo(ContainElement("--no-agent"))
 	})
 	DescribeTable("passes the configured disk cache size to mount", func(volume, expected string) {

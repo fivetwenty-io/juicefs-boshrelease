@@ -83,11 +83,13 @@ func formatSettings(cfg config) error {
 // retention of an existing filesystem to the configured value, and prints
 // "Nothing changed." when it already matches. --yes answers the prompt that
 // JuiceFS shows when trash is turned off, because the launcher has no terminal.
+// --no-agent is a global option, so it precedes the command, and it keeps each
+// short run from taking a loopback port for a debug server.
 func formatCommands(cfg config, metaURL string) ([][]string, error) {
 	if err := formatSettings(cfg); err != nil {
 		return nil, err
 	}
-	format := []string{"format", "--no-update", "--storage", cfg.Storage.Type, "--bucket", cfg.Storage.Bucket}
+	format := []string{"--no-agent", "format", "--no-update", "--storage", cfg.Storage.Type, "--bucket", cfg.Storage.Bucket}
 	if cfg.Volume.TrashDays != nil {
 		format = append(format, "--trash-days", strconv.Itoa(*cfg.Volume.TrashDays))
 	}
@@ -96,7 +98,7 @@ func formatCommands(cfg config, metaURL string) ([][]string, error) {
 	}
 	commands := [][]string{append(format, metaURL, cfg.Volume.Name)}
 	if cfg.Volume.TrashDays != nil {
-		commands = append(commands, []string{"config", "--trash-days", strconv.Itoa(*cfg.Volume.TrashDays), "--yes", metaURL})
+		commands = append(commands, []string{"--no-agent", "config", "--trash-days", strconv.Itoa(*cfg.Volume.TrashDays), "--yes", metaURL})
 	}
 	return commands, nil
 }
@@ -109,18 +111,28 @@ func runSequence(runner command.Runner, commands [][]string, env []string, signa
 		if i > 0 {
 			select {
 			case sig := <-signals:
-				return fmt.Errorf("stopped by %s before juicefs %s", sig, args[0])
+				return fmt.Errorf("stopped by %s before juicefs %s", sig, subcommand(args))
 			default:
 			}
 		}
 		if err := runner.Run(juicefsBinary, args, env, signals); err != nil {
 			if i > 0 {
-				return fmt.Errorf("juicefs %s: %w", args[0], err)
+				return fmt.Errorf("juicefs %s: %w", subcommand(args), err)
 			}
 			return err
 		}
 	}
 	return nil
+}
+
+// subcommand names the juicefs command in args, after any global options.
+func subcommand(args []string) string {
+	for _, arg := range args {
+		if !strings.HasPrefix(arg, "-") {
+			return arg
+		}
+	}
+	return ""
 }
 
 const juicefsBinary = "/var/vcap/packages/juicefs/bin/juicefs"
@@ -157,7 +169,7 @@ func normalizeCompression(value string) string {
 // from the one the filesystem was formatted with. The check is advisory, so a
 // failure to read the stored settings is logged and never fails the start.
 func reportCompressionDrift(runner command.Runner, configured, metaURL string, env []string, signals <-chan os.Signal) {
-	output, err := runner.Output(juicefsBinary, []string{"config", metaURL}, env, signals)
+	output, err := runner.Output(juicefsBinary, []string{"--no-agent", "config", metaURL}, env, signals)
 	if err != nil {
 		log.Printf("cannot compare compression with the existing filesystem: juicefs config: %v", err)
 		return

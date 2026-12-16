@@ -76,6 +76,9 @@ type config struct {
 		// NoBGJob turns off the client's background jobs (trash expiry, slice
 		// cleanup, and stale session cleanup) for a mount that must not own them.
 		NoBGJob bool `json:"noBGJob"`
+		// BackupMeta is the interval in seconds between metadata backups to the
+		// object storage. 0 turns the backups off.
+		BackupMeta int `json:"backupMeta"`
 	} `json:"volume"`
 	// Encryption is the encryption at rest of the object store data. Format
 	// stores the RSA key from RSAKeyFile in the metadata of a new filesystem,
@@ -91,6 +94,23 @@ type config struct {
 // maxTrashDays keeps the retention far below the point where JuiceFS's
 // time.Duration arithmetic for trash expiry overflows.
 const maxTrashDays = 36500
+
+// Metadata backup intervals JuiceFS accepts for mount --backup-meta, in
+// seconds. JuiceFS refuses a nonzero interval under five minutes. The upper
+// bound keeps the value far from any overflow in its duration arithmetic.
+const (
+	minBackupMetaSeconds = 300
+	maxBackupMetaSeconds = 31536000
+)
+
+// validateBackupMeta accepts 0, which turns the backups off, or an interval
+// from five minutes to one year.
+func validateBackupMeta(seconds int) error {
+	if seconds == 0 || (seconds >= minBackupMetaSeconds && seconds <= maxBackupMetaSeconds) {
+		return nil
+	}
+	return fmt.Errorf("invalid backup meta interval %d: want 0 or %d to %d seconds", seconds, minBackupMetaSeconds, maxBackupMetaSeconds)
+}
 
 // compressions are the algorithms JuiceFS accepts for format --compress.
 var compressions = []string{"lz4", "zstd", "none"}
@@ -522,7 +542,10 @@ func runWith(mode, configPath string, runner command.Runner, signals <-chan os.S
 	case "mount":
 		// --no-agent is a global option, so it precedes the command. Each mount would
 		// otherwise take one of the 40 loopback ports from 6060 for a debug server.
-		args := []string{"--no-agent", "mount", "--foreground", "--subdir", cfg.Volume.Subdir, "--cache-dir", cfg.Volume.CacheDir, "--cache-size", fmt.Sprint(cfg.Volume.CacheSizeMiB), "--backup-meta", "0", "--no-usage-report"}
+		if err := validateBackupMeta(cfg.Volume.BackupMeta); err != nil {
+			return err
+		}
+		args := []string{"--no-agent", "mount", "--foreground", "--subdir", cfg.Volume.Subdir, "--cache-dir", cfg.Volume.CacheDir, "--cache-size", fmt.Sprint(cfg.Volume.CacheSizeMiB), "--backup-meta", strconv.Itoa(cfg.Volume.BackupMeta), "--no-usage-report"}
 		if cfg.Volume.AllSquash != "" {
 			if err := validateSquash(cfg.Volume.AllSquash); err != nil {
 				return err

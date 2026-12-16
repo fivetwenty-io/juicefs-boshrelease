@@ -364,7 +364,11 @@ func (d *driver) referencesPath() string {
 }
 
 // loadReferences restores the plain-name reference counts. A reboot destroys
-// every container, so counts saved under another boot id are dropped.
+// every container, so counts saved under another boot id are dropped. A file
+// that cannot be parsed is kept aside for diagnosis and ignored, because a
+// driver that cannot start fails every mount on the cell, while lost counts
+// matter only until the cell's containers that mounted under plain names are
+// gone.
 func (d *driver) loadReferences() error {
 	contents, err := os.ReadFile(d.referencesPath())
 	if errors.Is(err, os.ErrNotExist) {
@@ -375,7 +379,11 @@ func (d *driver) loadReferences() error {
 	}
 	var persisted persistedReferences
 	if err := json.Unmarshal(contents, &persisted); err != nil {
-		return fmt.Errorf("parse volume references: %w", err)
+		log.Printf("volume driver: ignoring unreadable volume references in %s, kept as %s.corrupt: %v", d.referencesPath(), d.referencesPath(), err)
+		if err := os.Rename(d.referencesPath(), d.referencesPath()+".corrupt"); err != nil {
+			log.Printf("volume driver: keep unreadable volume references: %v", err)
+		}
+		return nil
 	}
 	if current := d.currentBootID(); persisted.BootID != "" && current != "" && persisted.BootID != current {
 		log.Printf("volume driver: dropping volume references saved before the last reboot")
@@ -513,25 +521,54 @@ func (d *driver) save() error {
 			references.Legacy[id] = v.legacyRefs
 		}
 	}
-	contents, err := json.Marshal(persisted)
+	// The counts go first. A crash between the two writes then leaves a count
+	// that is the true one or one too high, which only keeps a client running
+	// longer, and never one too low, which could let an earlier container's
+	// Unmount stop a client that a newer container uses.
+	contents, err := json.Marshal(references)
 	if err != nil {
 		return err
 	}
-	if err := writeFileAtomic(d.statePath, contents, 0600); err != nil {
+	if err := writeFileAtomic(d.referencesPath(), contents, 0600); err != nil {
 		return err
 	}
-	if contents, err = json.Marshal(references); err != nil {
+	if contents, err = json.Marshal(persisted); err != nil {
 		return err
 	}
-	return writeFileAtomic(d.referencesPath(), contents, 0600)
+	return writeFileAtomic(d.statePath, contents, 0600)
 }
 
+// writeFileAtomic replaces the file so that a crash or power loss leaves
+// either the old contents or the new ones. The data reaches the disk before
+// the rename, and the rename reaches it before writeFileAtomic returns.
 func writeFileAtomic(path string, contents []byte, mode os.FileMode) error {
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, contents, mode); err != nil {
+	file, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	if _, err = file.Write(contents); err == nil {
+		err = file.Sync()
+	}
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	dir, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	err = dir.Sync()
+	if closeErr := dir.Close(); err == nil {
+		err = closeErr
+	}
+	return err
 }
 
 func (d *driver) handleCreate(w http.ResponseWriter, r *http.Request) {

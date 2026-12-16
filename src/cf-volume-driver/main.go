@@ -106,6 +106,9 @@ type driver struct {
 	shutdownTimeout time.Duration
 	bootID          func() string
 	clock           func() time.Time
+	// unsaved is set while the state on disk lags the state in memory,
+	// because the last save failed.
+	unsaved bool
 }
 
 const (
@@ -420,8 +423,8 @@ func (d *driver) now() time.Time {
 	return time.Now()
 }
 
-// maintain expires the Creates whose Mounts never arrived and forgets the
-// volumes that nothing needs any more.
+// maintain expires the Creates whose Mounts never arrived, forgets the
+// volumes that nothing needs any more, and retries a save that failed.
 func (d *driver) maintain() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -429,6 +432,11 @@ func (d *driver) maintain() {
 	for id, v := range d.volumes {
 		v.expireCreates(cutoff)
 		d.forgetIfIdle(id, v)
+	}
+	if d.unsaved {
+		if err := d.save(); err != nil {
+			log.Printf("volume driver: save state: %v", err)
+		}
 	}
 }
 
@@ -558,7 +566,15 @@ func (d *driver) forgetIfIdle(id string, v *volume) {
 	d.removeMountFiles(id)
 }
 
+// save writes the volumes and the plain-name counts. The caller holds d.mu.
+// A failed save is retried by maintain.
 func (d *driver) save() error {
+	err := d.writeState()
+	d.unsaved = err != nil
+	return err
+}
+
+func (d *driver) writeState() error {
 	if err := os.MkdirAll(filepath.Dir(d.statePath), 0750); err != nil {
 		return err
 	}
@@ -867,7 +883,10 @@ func (d *driver) addReference(v *volume, ref volumeRef) error {
 }
 
 // dropReference removes the reference the request names and reports whether
-// one was held, so that a repeated or stale Unmount changes nothing.
+// one was held, so that a repeated or stale Unmount changes nothing. Volman
+// never retries an Unmount, so a plain-name count stays released in memory
+// even when its save fails, and the error only reports that the file lags.
+// The next save writes the true count.
 func (d *driver) dropReference(v *volume, ref volumeRef) (bool, error) {
 	if ref.container != "" {
 		if !v.holds(ref.container) {
@@ -881,8 +900,7 @@ func (d *driver) dropReference(v *volume, ref volumeRef) (bool, error) {
 	}
 	v.legacyRefs--
 	if err := d.save(); err != nil {
-		v.legacyRefs++
-		return false, err
+		return true, fmt.Errorf("save volume references: %w", err)
 	}
 	return true, nil
 }
@@ -923,16 +941,17 @@ func (d *driver) handleUnmount(w http.ResponseWriter, r *http.Request) {
 		write(w, errorResponse{})
 		return
 	}
-	held, err := d.dropReference(v, ref)
-	if err != nil {
-		write(w, errorResponse{Err: err.Error()})
-		return
-	}
+	held, saveErr := d.dropReference(v, ref)
 	v.mountAbandoned(ref)
 	if held {
 		d.releaseIfUnused(ref.id, v)
 	}
 	d.forgetIfIdle(ref.id, v)
+	if saveErr != nil {
+		log.Printf("volume driver: unmount %s: %v", ref.id, saveErr)
+		write(w, errorResponse{Err: saveErr.Error()})
+		return
+	}
 	write(w, errorResponse{})
 }
 

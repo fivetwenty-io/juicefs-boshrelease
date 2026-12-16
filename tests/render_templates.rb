@@ -382,6 +382,35 @@ class QuotaTemplatesTest < Minitest::Test
   end
 end
 
+class BandwidthLimitTemplatesTest < Minitest::Test
+  include VolumeSettingsRendering
+
+  def test_limits_are_left_to_juicefs_unless_they_are_set
+    [render_volume, render_format].each do |volume|
+      refute volume.key?('uploadLimitMbps')
+      refute volume.key?('downloadLimitMbps')
+    end
+  end
+
+  def test_mounter_and_format_errand_render_configured_limits
+    props = {'juicefs.volume.upload_limit_mbps' => 100, 'juicefs.volume.download_limit_mbps' => 0}
+    [render_volume(props), render_format(props)].each do |volume|
+      assert_equal 100, volume['uploadLimitMbps']
+      assert_equal 0, volume['downloadLimitMbps']
+    end
+  end
+
+  def test_rejects_limits_that_are_not_non_negative_integers
+    [-1, '100', 1.5, true].each do |limit|
+      %w[upload download].each do |direction|
+        name = "juicefs.volume.#{direction}_limit_mbps"
+        assert_raises(RuntimeError, "#{name} #{limit.inspect}") { render_volume(name => limit) }
+        assert_raises(RuntimeError, "#{name} #{limit.inspect}") { render_format(name => limit) }
+      end
+    end
+  end
+end
+
 class BackgroundJobsTemplatesTest < Minitest::Test
   METADATA = {'type' => 'postgres', 'host' => 'database.internal', 'database' => 'juicefs', 'user' => 'identity', 'password' => 'secret'}
   STORAGE = {'type' => 's3', 'bucket' => 'https://objects.example.com/juicefs', 'access_key' => 'key', 'secret_key' => 'secret'}

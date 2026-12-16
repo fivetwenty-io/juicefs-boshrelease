@@ -84,7 +84,7 @@ and the singleton mount initializes missing metadata using `format --no-update`
 in its supervised mount launcher on `spec.bootstrap` before mounting (`juicefs.volume.initialize: true`).
 The launcher passes `juicefs.volume.trash_days`, `juicefs.volume.compression`, and
 the other volume settings to `format`, then runs `config --yes` with the retention and
-any configured quotas so an existing filesystem converges on them. Compression, block size, and hash prefix of an existing
+any configured quotas and bandwidth limits so an existing filesystem converges on them. Compression, block size, and hash prefix of an existing
 filesystem are never changed; the launcher logs when a property differs from it. Backend errors fail startup.
 CF mounts leave initialization disabled. Initialization cannot use `post-start`,
 because BOSH requires the mount and broker to be healthy before running that hook.

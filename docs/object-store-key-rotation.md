@@ -14,13 +14,13 @@ The running mounts on every VM, including the Diego cells, read the new keys fro
 
 ## The keys are on the command line for one command
 
-JuiceFS 1.4.2 has no other way to take new keys. They cannot come from a file, from standard input, or from the environment. While `juicefs config` runs, which is usually a second or two, the access key, secret key, and session token are visible in the process list of the VM, for example in `ps auxww` or `/proc/<pid>/cmdline`. Run it only on a VM that no one else shares. The launcher itself never prints the command or the keys, and it masks the access key that `juicefs config` prints when it reports the change.
+JuiceFS 1.4.2 has no other way to take new keys. They cannot come from a file, from standard input, or from the environment. While `juicefs config` runs, which is usually a second or two, the access key, secret key, and session token are visible in the process list of the VM, for example in `ps auxww` or `/proc/<pid>/cmdline`. We run it only on a VM that no one else shares. The launcher itself never prints the command or the keys, and it masks the access key that `juicefs config` prints when it reports the change.
 
 Every other launcher action passes the keys through the environment only.
 
 ## Running it
 
-Run the command as root on any VM with the `juicefs-volume` job. The configuration carries the keys of the provider mount, or of the linked volume on a consumer.
+We run the command as root on any VM with the `juicefs-volume` job. The configuration carries the keys of the provider mount, or of the linked volume on a consumer.
 
 ```sh
 bosh -d <deployment> ssh <instance-group>/0 -c 'sudo /var/vcap/packages/juicefs-launcher/bin/juicefs-launcher admin /var/vcap/jobs/juicefs-volume/config/config.json rotate-keys'
@@ -38,7 +38,7 @@ A successful run prints the settings that changed, such as `access-key: removed 
 
 4. Wait at least a minute, so that every running mount has switched, and then revoke the old keys.
 
-When the old keys are revoked before step 3, every mount fails to read or write objects until someone runs `admin rotate-keys`. The action still works while the mounts are down, because it needs only the metadata engine and the object store.
+When we revoke the old keys before step 3, every mount fails to read or write objects until someone runs `admin rotate-keys`. The action still works while the mounts are down, because it needs only the metadata engine and the object store.
 
 ## Why a start does not apply the keys
 

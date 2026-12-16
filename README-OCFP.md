@@ -65,7 +65,7 @@ We need the BOSH CLI v7 or later, Go 1.25 with access to the Go module proxy, a 
 
 ### Create a dev release
 
-The release builds JuiceFS from the `src/juicefs` submodule, and its `pre_packaging` script runs `go mod vendor` on our machine, so we check out the submodules and have Go on the path first.
+The release builds JuiceFS from the `src/juicefs` submodule, and its `pre_packaging` script runs `go mod vendor` on the machine that builds the release, so we check out the submodules and have Go on the path first.
 
 ```bash
 git submodule update --init --recursive
@@ -107,7 +107,7 @@ bosh update-cloud-config manifests/ocfp/cloud-config.yml
 bosh -d juicefs deploy manifests/ocfp/juicefs.yml -l vars.yml
 ```
 
-The ops files in `manifests/ocfp/ops` change the sample in these ways.
+The ops files in `manifests/ocfp/ops` adjust the sample as follows.
 
 - `webdav.yml`
   adds the WebDAV server and its check.
@@ -122,7 +122,7 @@ The ops files in `manifests/ocfp/ops` change the sample in these ways.
   switches to the resolute stemcell and bpm 1.4.41.
 
 - `mount-on-another-deployment.yml`
-  shows the volume job on an unrelated deployment, where it consumes the shared link.
+  places the volume job on an unrelated deployment, where it consumes the shared link.
 
 ### Run the smoke tests
 

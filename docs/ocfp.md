@@ -4,7 +4,7 @@ This page describes how `juicefs-ocfp` differs from `cloudfoundry/juicefs-releas
 
 ## How the Repository Relates to Upstream
 
-The `main` branch is upstream's history with a linear stack of our patches on top. We never merge, so every update rebases the stack onto `upstream/main`, and a patch that upstream has merged drops out by its patch ID. Because `main` is rebased, it moves under anyone who follows it, and the legacy branch `legacy/juicefs-0.1` and the tag `v0.1.0` keep the history of release 0.1.0 reachable.
+The `main` branch is upstream's history with a linear stack of our patches on top. We never merge, so every update rebases the stack onto `upstream/main`, and a patch that upstream has merged drops out by its patch ID. Because `main` is rebased, it moves under anyone who follows it. The legacy branch `legacy/juicefs-0.1` and the tag `v0.1.0` keep the history of release 0.1.0 reachable.
 
 The stack has five layers, from the bottom up.
 
@@ -67,7 +67,7 @@ The jobs read no object store keys, because a JuiceFS client reads them from the
   `juicefs-volume` always mounts, so the gateway VM runs one more JuiceFS client. The noble stemcell has `/dev/fuse`, and a root FUSE mount works there.
 
 - The mount owns the background jobs
-  Upstream's `juicefs-volume` turns the background jobs on by default. Our gateway and WebDAV jobs leave them off, and the kit sets `juicefs.volume.backup_meta` on the mount to keep the metadata backups. Scaling the `juicefs` group past one instance needs a ruling on which instance holds the background jobs, because the volume job turns them on for every instance.
+  Upstream's `juicefs-volume` turns the background jobs on by default. Our gateway and WebDAV jobs leave them off, and the kit sets `juicefs.volume.backup_meta` on the mount to keep the metadata backups. Scaling the `juicefs` group past one instance needs a decision about which instance holds the background jobs, because the volume job turns them on for every instance.
 
 - The gateway can start before the volume exists
   See the next section.
@@ -128,7 +128,9 @@ The build needs Go 1.25 and the Go module proxy, because `pre_packaging` runs `g
 
 ### Final releases
 
-We keep final release records only on tagged commits that are not on `main`, because upstream's release workflow commits the same `.final_builds` and `releases/` files, and records on `main` would conflict on almost every rebase. To cut release X.Y.Z, we check out the tip of `main` in detached HEAD, run `scripts/mirror-upstream-blobs`, and run `bosh create-release --final --version X.Y.Z --tarball juicefs-ocfp-X.Y.Z.tgz`. We commit `.final_builds` and `releases/juicefs-ocfp/` on that detached commit, tag it `vX.Y.Z`, push only the tag, and attach the tarball to a GitHub release. The next release lacks the earlier records, so the CLI uploads our changed packages again under new blob IDs, which costs only bucket space.
+We keep final release records only on tagged commits that are not on `main`, because upstream's release workflow commits the same `.final_builds` and `releases/` files, and records on `main` would conflict on almost every rebase. To cut release X.Y.Z, we check out the tip of `main` in detached HEAD, run `scripts/mirror-upstream-blobs`, and run `bosh create-release --final --version X.Y.Z --tarball juicefs-ocfp-X.Y.Z.tgz`.
+
+We then commit `.final_builds` and `releases/juicefs-ocfp/` on that detached commit, tag it `vX.Y.Z`, push only the tag, and attach the tarball to a GitHub release. The next release lacks the earlier records, so the CLI uploads our changed packages again under new blob IDs, which costs only bucket space.
 
 Release 0.1.0 of the old `juicefs` release stays where it was. The tag `v0.1.0` and its GitHub release asset `juicefs-0.1.0.tgz` still work for every environment pinned to it, and the new release name starts at 0.2.0.
 

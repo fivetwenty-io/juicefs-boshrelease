@@ -24,12 +24,43 @@ const (
 	launcherBin = "/var/vcap/packages/juicefs-launcher/bin/juicefs-launcher"
 )
 
+// volume is one JuiceFS subdirectory that the cell mounts once and shares
+// among every container bound to it.
+//
+// Volman sends a name of the form VOLUME_CONTAINER, because the driver
+// advertises UniqueVolumeIds, so each reference is known by container. A
+// repeated Mount or Unmount for one container changes nothing, and an Unmount
+// for a container that holds no reference cannot stop the mount. Container
+// references live in memory only, because a restarted driver detaches every
+// mount it inherits (see recoverMounts) and those containers keep the old
+// mount, not the one the new driver starts.
+//
+// A plain volume name comes from a volman that still caches a driver spec
+// without UniqueVolumeIds. Those references cannot be told apart, so they are
+// counted, and the count is persisted across driver restarts so an Unmount
+// from a container that mounted before the restart is absorbed by its own
+// reference and never stops a mount that a newer container uses.
 type volume struct {
-	Subdir     string `json:"subdir"`
-	Mountpoint string `json:"mountpoint,omitempty"`
-	MountCount int    `json:"mount_count,omitempty"`
-	cmd        process.Process
-	done       chan error
+	Subdir     string
+	Mountpoint string
+	containers map[string]struct{}
+	legacyRefs int
+	proc       *mountProcess
+}
+
+// mountProcess is one foreground JuiceFS client. exited is closed once the
+// client has been reaped, and err then holds its exit status.
+type mountProcess struct {
+	cmd    process.Process
+	exited chan struct{}
+	err    error
+}
+
+// volumeRef is a parsed request name: the volume, and the container the
+// request is for when volman sends unique volume ids.
+type volumeRef struct {
+	id        string
+	container string
 }
 
 type driver struct {
@@ -44,6 +75,7 @@ type driver struct {
 	processes       process.Factory
 	mounts          process.Mounts
 	shutdownTimeout time.Duration
+	bootID          func() string
 }
 
 type createRequest struct {
@@ -259,7 +291,7 @@ func registerDriver(dir string) error {
 		return err
 	}
 	addr := "http://" + driverAddr()
-	spec, err := json.Marshal(map[string]any{"Name": driverName, "Addr": addr, "UniqueVolumeIds": false})
+	spec, err := json.Marshal(map[string]any{"Name": driverName, "Addr": addr, "UniqueVolumeIds": true})
 	if err != nil {
 		return err
 	}
@@ -290,9 +322,68 @@ func (d *driver) load() error {
 		}
 		d.volumes[id] = &volume{Subdir: subdir}
 	}
+	return d.loadReferences()
+}
+
+// persistedReferences is the content of the references file. It sits beside
+// the state file, which keeps its original shape so that an older driver can
+// still read it.
+type persistedReferences struct {
+	BootID string         `json:"boot_id"`
+	Legacy map[string]int `json:"legacy"`
+}
+
+func (d *driver) referencesPath() string {
+	return filepath.Join(filepath.Dir(d.statePath), "references.json")
+}
+
+// loadReferences restores the plain-name reference counts. A reboot destroys
+// every container, so counts saved under another boot id are dropped.
+func (d *driver) loadReferences() error {
+	contents, err := os.ReadFile(d.referencesPath())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var persisted persistedReferences
+	if err := json.Unmarshal(contents, &persisted); err != nil {
+		return fmt.Errorf("parse volume references: %w", err)
+	}
+	if current := d.currentBootID(); persisted.BootID != "" && current != "" && persisted.BootID != current {
+		log.Printf("volume driver: dropping volume references saved before the last reboot")
+		return nil
+	}
+	for id, count := range persisted.Legacy {
+		if v := d.volumes[id]; v != nil && count > 0 {
+			v.legacyRefs = count
+		}
+	}
 	return nil
 }
 
+func (d *driver) currentBootID() string {
+	if d.bootID != nil {
+		return d.bootID()
+	}
+	contents, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(contents))
+}
+
+// recoverMounts runs once at startup, before the driver serves requests. A
+// mount still present at a volume's mountpoint belongs to the previous driver
+// process. Either its client died with that process and the mount is stale,
+// or the client survived and still serves the containers that bind-mounted
+// it. A lazy detach frees the mountpoint for a fresh client and leaves those
+// containers' own mounts, and a surviving client, in place until the
+// containers go away. No container reference is carried over, so an Unmount
+// from one of those containers finds no reference and cannot stop the fresh
+// client. Plain-name counts are kept, because they absorb the Unmounts of the
+// containers that mounted before the restart.
 func (d *driver) recoverMounts() error {
 	for id, v := range d.volumes {
 		mounted, err := d.mountSystem().Mounted(filepath.Join(d.mountRoot, id))
@@ -300,15 +391,11 @@ func (d *driver) recoverMounts() error {
 			return err
 		}
 		if mounted {
-			// A cell reboot or driver restart may leave mountinfo state while the
-			// old process is gone. Do not invent a live refcount; future Mount
-			// calls below will create a fresh foreground client after cleanup.
 			if err := d.mountSystem().Unmount(filepath.Join(d.mountRoot, id)); err != nil {
 				return fmt.Errorf("recover stale JuiceFS mount %s: %w", id, err)
 			}
 		}
-		v.MountCount = 0
-		v.Mountpoint = ""
+		v.proc, v.Mountpoint, v.containers = nil, "", nil
 	}
 	return d.save()
 }
@@ -318,39 +405,58 @@ func (d *driver) save() error {
 		return err
 	}
 	persisted := make(map[string]string, len(d.volumes))
+	references := persistedReferences{BootID: d.currentBootID(), Legacy: map[string]int{}}
 	for id, v := range d.volumes {
 		persisted[id] = v.Subdir
+		if v.legacyRefs > 0 {
+			references.Legacy[id] = v.legacyRefs
+		}
 	}
 	contents, err := json.Marshal(persisted)
 	if err != nil {
 		return err
 	}
-	tmp := d.statePath + ".tmp"
-	if err := os.WriteFile(tmp, contents, 0600); err != nil {
+	if err := writeFileAtomic(d.statePath, contents, 0600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, d.statePath)
+	if contents, err = json.Marshal(references); err != nil {
+		return err
+	}
+	return writeFileAtomic(d.referencesPath(), contents, 0600)
+}
+
+func writeFileAtomic(path string, contents []byte, mode os.FileMode) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, contents, mode); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 func (d *driver) handleCreate(w http.ResponseWriter, r *http.Request) {
 	var req createRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !validID(req.Name) {
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		write(w, errorResponse{Err: "invalid volume id"})
+		return
+	}
+	ref, ok := parseVolumeName(req.Name)
+	if !ok {
 		write(w, errorResponse{Err: "invalid volume id"})
 		return
 	}
 	subdir, ok := req.Opts["subdir"].(string)
-	if !ok || !validSubdir(subdir, req.Name) {
+	if !ok || !validSubdir(subdir, ref.id) {
 		write(w, errorResponse{Err: "mount_config must contain a subdir matching the volume id"})
 		return
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if existing := d.volumes[req.Name]; existing != nil && existing.Subdir != subdir {
+	if existing := d.volumes[ref.id]; existing != nil && existing.Subdir != subdir {
 		write(w, errorResponse{Err: "volume id already has different configuration"})
 		return
 	}
-	if d.volumes[req.Name] == nil {
-		d.volumes[req.Name] = &volume{Subdir: subdir}
+	if d.volumes[ref.id] == nil {
+		d.volumes[ref.id] = &volume{Subdir: subdir}
 	}
 	if err := d.save(); err != nil {
 		write(w, errorResponse{Err: err.Error()})
@@ -360,148 +466,209 @@ func (d *driver) handleCreate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *driver) handleMount(w http.ResponseWriter, r *http.Request) {
-	var req nameRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !validID(req.Name) {
+	_, ref, ok := decodeVolumeRef(r)
+	if !ok {
 		write(w, mountResponse{Err: "invalid volume id"})
 		return
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	v := d.volumes[req.Name]
+	v := d.volumes[ref.id]
 	if v == nil {
 		write(w, mountResponse{Err: "volume must be created before it is mounted"})
 		return
 	}
-	if v.MountCount > 0 && v.cmd == nil {
-		write(w, mountResponse{Err: "volume has positive reference count but no mount process; unmount before retrying"})
-		return
+	if v.proc != nil && v.proc.hasExited() {
+		// The client exited on its own and its mount is dead. A fresh client
+		// replaces it instead of handing the dead mount to another container.
+		log.Printf("volume driver: JuiceFS client for %s exited (%v), starting a new one", ref.id, v.proc.err)
+		v.proc, v.Mountpoint = nil, ""
 	}
-	if v.MountCount > 0 && v.cmd != nil {
-		select {
-		case err := <-v.done:
-			v.cmd = nil
-			v.done = nil
-			if err != nil {
-				write(w, mountResponse{Err: fmt.Sprintf("previous mount exited: %v", err)})
-				return
+	if v.proc == nil {
+		proc, mountpoint, err := d.launch(ref.id, v.Subdir)
+		if err != nil {
+			if proc != nil {
+				_, _ = d.stopProcess(proc, mountpoint)
 			}
-		default:
-			v.MountCount++
-			if err := d.save(); err != nil {
-				v.MountCount--
-				write(w, mountResponse{Err: err.Error()})
-				return
-			}
-			write(w, mountResponse{Mountpoint: v.Mountpoint})
+			write(w, mountResponse{Err: err.Error()})
 			return
 		}
+		v.proc, v.Mountpoint = proc, mountpoint
 	}
-
-	mountpoint := filepath.Join(d.mountRoot, req.Name)
-	cache := filepath.Join(d.cacheRoot, req.Name)
-	if err := os.MkdirAll(mountpoint, 0755); err != nil {
+	if err := d.addReference(v, ref); err != nil {
+		d.releaseIfUnused(ref.id, v)
 		write(w, mountResponse{Err: err.Error()})
 		return
+	}
+	write(w, mountResponse{Mountpoint: v.Mountpoint})
+}
+
+// launch starts a JuiceFS client for the volume and waits until its mount is
+// ready. When the client started but the mount did not become ready, launch
+// returns the client with the error so the caller can stop it.
+func (d *driver) launch(id, subdir string) (*mountProcess, string, error) {
+	mountpoint := filepath.Join(d.mountRoot, id)
+	cache := filepath.Join(d.cacheRoot, id)
+	if err := os.MkdirAll(mountpoint, 0755); err != nil {
+		return nil, "", err
 	}
 	if err := os.MkdirAll(cache, 0700); err != nil {
-		write(w, mountResponse{Err: err.Error()})
-		return
+		return nil, "", err
 	}
-	if err := d.writeMountConfig(req.Name, v.Subdir, mountpoint, cache); err != nil {
-		write(w, mountResponse{Err: err.Error()})
-		return
+	if err := d.detachStale(mountpoint); err != nil {
+		return nil, "", err
 	}
-	configPath, cleanupConfig, err := writeMountOverride(filepath.Join(d.mountRoot, req.Name+".json"), mountpoint, cache)
+	if err := d.writeMountConfig(id, subdir, mountpoint, cache); err != nil {
+		return nil, "", err
+	}
+	configPath, cleanupConfig, err := writeMountOverride(filepath.Join(d.mountRoot, id+".json"), mountpoint, cache)
 	if err != nil {
-		write(w, mountResponse{Err: err.Error()})
-		return
+		return nil, "", err
 	}
 	factory := d.processes
 	if factory == nil {
 		factory = process.FactoryImpl{}
 	}
-	cmd := factory.New(launcherBin, "mount", configPath)
-	if err := cmd.Start(); err != nil {
+	proc := &mountProcess{cmd: factory.New(launcherBin, "mount", configPath), exited: make(chan struct{})}
+	if err := proc.cmd.Start(); err != nil {
 		cleanupConfig()
-		write(w, mountResponse{Err: err.Error()})
-		return
+		return nil, "", err
 	}
-	v.cmd = cmd
-	v.done = make(chan error, 1)
-	go func(done chan error) {
-		done <- cmd.Wait()
+	go func() {
+		proc.err = proc.cmd.Wait()
 		cleanupConfig()
-	}(v.done)
-	if err := d.waitMounted(mountpoint, v.done, 15*time.Second); err != nil {
-		_ = cmd.Signal(syscall.SIGTERM)
-		write(w, mountResponse{Err: err.Error()})
-		return
+		close(proc.exited)
+	}()
+	if err := d.waitMounted(mountpoint, proc, 15*time.Second); err != nil {
+		return proc, mountpoint, err
 	}
-	v.Mountpoint, v.MountCount = mountpoint, 1
+	return proc, mountpoint, nil
+}
+
+// detachStale lazily detaches a mount that a client which is gone left at the
+// mountpoint, so that a new client never stacks on it and a dead mount never
+// passes for a ready one.
+func (d *driver) detachStale(mountpoint string) error {
+	mounted, err := d.mountSystem().Mounted(mountpoint)
+	if err != nil {
+		return err
+	}
+	if !mounted {
+		return nil
+	}
+	if err := d.mountSystem().Unmount(mountpoint); err != nil {
+		return fmt.Errorf("detach stale JuiceFS mount %s: %w", mountpoint, err)
+	}
+	return nil
+}
+
+// addReference records the reference the request names. A container's
+// reference is a set entry, so a repeated Mount adds nothing. A plain-name
+// reference is counted, and the count is persisted.
+func (d *driver) addReference(v *volume, ref volumeRef) error {
+	if ref.container != "" {
+		if v.containers == nil {
+			v.containers = map[string]struct{}{}
+		}
+		v.containers[ref.container] = struct{}{}
+		return nil
+	}
+	v.legacyRefs++
 	if err := d.save(); err != nil {
-		_ = cmd.Signal(syscall.SIGTERM)
-		v.MountCount = 0
-		write(w, mountResponse{Err: err.Error()})
+		v.legacyRefs--
+		return err
+	}
+	return nil
+}
+
+// dropReference removes the reference the request names and reports whether
+// one was held, so that a repeated or stale Unmount changes nothing.
+func (d *driver) dropReference(v *volume, ref volumeRef) (bool, error) {
+	if ref.container != "" {
+		if !v.holds(ref.container) {
+			return false, nil
+		}
+		delete(v.containers, ref.container)
+		return true, nil
+	}
+	if v.legacyRefs <= 0 {
+		return false, nil
+	}
+	v.legacyRefs--
+	if err := d.save(); err != nil {
+		v.legacyRefs++
+		return false, err
+	}
+	return true, nil
+}
+
+// releaseIfUnused stops the volume's client once no reference is left. The
+// caller holds d.mu.
+func (d *driver) releaseIfUnused(id string, v *volume) {
+	if v.references() > 0 || v.proc == nil {
 		return
 	}
-	write(w, mountResponse{Mountpoint: mountpoint})
+	proc, mountpoint := v.proc, v.Mountpoint
+	v.proc, v.Mountpoint = nil, ""
+	if _, err := d.stopProcess(proc, mountpoint); err != nil {
+		log.Printf("volume driver: stop JuiceFS client for %s: %v", id, err)
+	}
 }
 
 func (d *driver) handleUnmount(w http.ResponseWriter, r *http.Request) {
-	var req nameRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !validID(req.Name) {
+	_, ref, ok := decodeVolumeRef(r)
+	if !ok {
 		write(w, errorResponse{Err: "invalid volume id"})
 		return
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	v := d.volumes[req.Name]
+	v := d.volumes[ref.id]
 	if v == nil {
 		write(w, errorResponse{})
 		return
 	}
-	if v.MountCount <= 0 {
-		write(w, errorResponse{})
-		return
-	}
-	if v.MountCount > 1 {
-		v.MountCount--
-		if err := d.save(); err != nil {
-			v.MountCount++
-			write(w, errorResponse{Err: err.Error()})
-			return
-		}
-		write(w, errorResponse{})
-		return
-	}
-	_, _ = d.stopMount(v)
-	if err := d.save(); err != nil {
+	held, err := d.dropReference(v, ref)
+	if err != nil {
 		write(w, errorResponse{Err: err.Error()})
 		return
+	}
+	if held {
+		d.releaseIfUnused(ref.id, v)
 	}
 	write(w, errorResponse{})
 }
 
 func (d *driver) handleRemove(w http.ResponseWriter, r *http.Request) {
-	var req nameRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !validID(req.Name) {
+	_, ref, ok := decodeVolumeRef(r)
+	if !ok {
 		write(w, errorResponse{Err: "invalid volume id"})
 		return
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	v := d.volumes[req.Name]
+	v := d.volumes[ref.id]
 	if v == nil {
 		write(w, errorResponse{})
 		return
 	}
-	if v.MountCount > 0 {
+	if ref.container != "" {
+		// A container's name stands for its reference only, and the volume
+		// itself stays for the other containers.
+		if v.holds(ref.container) {
+			write(w, errorResponse{Err: "cannot remove a mounted volume"})
+			return
+		}
+		write(w, errorResponse{})
+		return
+	}
+	if v.references() > 0 || v.proc != nil {
 		write(w, errorResponse{Err: "cannot remove a mounted volume"})
 		return
 	}
-	delete(d.volumes, req.Name)
+	delete(d.volumes, ref.id)
 	if err := d.save(); err != nil {
-		d.volumes[req.Name] = v
+		d.volumes[ref.id] = v
 		write(w, errorResponse{Err: err.Error()})
 		return
 	}
@@ -510,39 +677,46 @@ func (d *driver) handleRemove(w http.ResponseWriter, r *http.Request) {
 
 // unmountAll stops every mount at once, so a driver shutdown takes at most one
 // process shutdown timeout however many volumes the cell has mounted. It logs
-// the start, each mount with how long it took to stop, and the end.
+// the start, each mount with how long it took to stop, and the end. References
+// stay, because the containers that hold them still exist and will send their
+// Unmounts to the next driver process.
 func (d *driver) unmountAll() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	began := time.Now()
-	var active []string
+	type activeMount struct {
+		id         string
+		proc       *mountProcess
+		mountpoint string
+	}
+	var active []activeMount
 	for id, v := range d.volumes {
-		if v.cmd != nil {
-			active = append(active, id)
+		if v.proc != nil {
+			active = append(active, activeMount{id: id, proc: v.proc, mountpoint: v.Mountpoint})
+			v.proc, v.Mountpoint = nil, ""
 		}
 	}
 	log.Printf("volume driver shutdown: stopping %d mounts", len(active))
 	var stopping sync.WaitGroup
 	var mu sync.Mutex
 	var stopped, failed int
-	for _, id := range active {
-		v := d.volumes[id]
+	for _, m := range active {
 		stopping.Go(func() {
 			started := time.Now()
-			killed, err := d.stopMount(v)
+			killed, err := d.stopProcess(m.proc, m.mountpoint)
 			took := time.Since(started).Round(time.Millisecond)
 			mu.Lock()
 			defer mu.Unlock()
 			switch {
 			case err != nil:
 				failed++
-				log.Printf("volume driver shutdown: failed to stop mount %s after %s: %v", id, took, err)
+				log.Printf("volume driver shutdown: failed to stop mount %s after %s: %v", m.id, took, err)
 			case killed:
 				stopped++
-				log.Printf("volume driver shutdown: killed mount %s after %s because it did not exit on TERM", id, took)
+				log.Printf("volume driver shutdown: killed mount %s after %s because it did not exit on TERM", m.id, took)
 			default:
 				stopped++
-				log.Printf("volume driver shutdown: stopped mount %s in %s", id, took)
+				log.Printf("volume driver shutdown: stopped mount %s in %s", m.id, took)
 			}
 		})
 	}
@@ -553,66 +727,109 @@ func (d *driver) unmountAll() {
 	log.Printf("volume driver shutdown: finished stopping mounts: %d stopped, %d failed in %s", stopped, failed, time.Since(began).Round(time.Millisecond))
 }
 
-// stopMount asks the mount process to exit, kills it after the process
-// shutdown timeout, and clears the volume's mount state. It reports whether
-// the kill was needed, and an error when the process could not be signaled or
-// killed. The caller holds d.mu.
-func (d *driver) stopMount(v *volume) (killed bool, err error) {
-	if v.cmd != nil {
-		termErr := v.cmd.Signal(syscall.SIGTERM)
+// stopProcess asks a mount client to exit, kills it after the process shutdown
+// timeout, waits until it is reaped, and detaches any mount it left behind. It
+// reports whether the kill was needed, and an error when the client could not
+// be signaled or killed or its mount could not be detached.
+func (d *driver) stopProcess(p *mountProcess, mountpoint string) (killed bool, err error) {
+	if !p.hasExited() {
+		termErr := p.cmd.Signal(syscall.SIGTERM)
 		select {
-		case <-v.done:
+		case <-p.exited:
 			err = termErr
 		case <-time.After(d.processShutdownTimeout()):
 			killed = true
-			if killErr := v.cmd.Kill(); killErr != nil {
+			if killErr := p.cmd.Kill(); killErr != nil {
 				err = fmt.Errorf("kill after TERM did not stop it: %w", killErr)
 			}
-			<-v.done
+			<-p.exited
 		}
 	}
-	v.cmd, v.done, v.MountCount, v.Mountpoint = nil, nil, 0, ""
+	if mountpoint != "" {
+		if detachErr := d.detachStale(mountpoint); detachErr != nil && err == nil {
+			err = detachErr
+		}
+	}
 	return killed, err
 }
 
+func (p *mountProcess) hasExited() bool {
+	select {
+	case <-p.exited:
+		return true
+	default:
+		return false
+	}
+}
+
+func (v *volume) references() int { return len(v.containers) + v.legacyRefs }
+
+func (v *volume) holds(container string) bool {
+	_, ok := v.containers[container]
+	return ok
+}
+
+// describe reports a volume under the name a request used. A container's name
+// shows the shared mountpoint only while that container holds a reference.
+func (v *volume) describe(name string, ref volumeRef) volumeInfo {
+	if ref.container == "" {
+		return volumeInfo{Name: name, Mountpoint: v.Mountpoint, MountCount: v.references()}
+	}
+	if !v.holds(ref.container) {
+		return volumeInfo{Name: name}
+	}
+	return volumeInfo{Name: name, Mountpoint: v.Mountpoint, MountCount: 1}
+}
+
 func (d *driver) handleGet(w http.ResponseWriter, r *http.Request) {
-	var req nameRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !validID(req.Name) {
+	name, ref, ok := decodeVolumeRef(r)
+	if !ok {
 		write(w, getResponse{Err: "invalid volume id"})
 		return
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	v := d.volumes[req.Name]
+	v := d.volumes[ref.id]
 	if v == nil {
 		write(w, getResponse{Err: "volume not found"})
 		return
 	}
-	write(w, getResponse{Volume: volumeInfo{Name: req.Name, Mountpoint: v.Mountpoint, MountCount: v.MountCount}})
+	write(w, getResponse{Volume: v.describe(name, ref)})
 }
 
 func (d *driver) handlePath(w http.ResponseWriter, r *http.Request) {
-	var req nameRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !validID(req.Name) {
+	name, ref, ok := decodeVolumeRef(r)
+	if !ok {
 		write(w, mountResponse{Err: "invalid volume id"})
 		return
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	v := d.volumes[req.Name]
-	if v == nil || v.Mountpoint == "" {
+	v := d.volumes[ref.id]
+	if v == nil || v.describe(name, ref).Mountpoint == "" {
 		write(w, mountResponse{Err: "volume is not mounted"})
 		return
 	}
 	write(w, mountResponse{Mountpoint: v.Mountpoint})
 }
 
+// handleList reports every volume and every reference. When the rep starts,
+// it destroys all of its containers, and volman then sends one Unmount for
+// each name that List returns. A volume is therefore listed once for each
+// plain-name reference it holds (and once when it holds none), and once more
+// under each container's name, so that the purge releases every reference.
 func (d *driver) handleList(w http.ResponseWriter, _ *http.Request) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	resp := listResponse{Volumes: []volumeInfo{}}
 	for id, v := range d.volumes {
-		resp.Volumes = append(resp.Volumes, volumeInfo{Name: id, Mountpoint: v.Mountpoint, MountCount: v.MountCount})
+		for range max(1, v.legacyRefs) {
+			resp.Volumes = append(resp.Volumes, v.describe(id, volumeRef{id: id}))
+		}
+		for container := range v.containers {
+			ref := volumeRef{id: id, container: container}
+			resp.Volumes = append(resp.Volumes, v.describe(uniqueVolumeName(ref), ref))
+		}
 	}
 	write(w, resp)
 }
@@ -664,7 +881,7 @@ func (d *driver) mountSystem() process.Mounts {
 	return hostMounts{}
 }
 
-func (d *driver) waitMounted(mountpoint string, done <-chan error, timeout time.Duration) error {
+func (d *driver) waitMounted(mountpoint string, proc *mountProcess, timeout time.Duration) error {
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
 	ticker := time.NewTicker(100 * time.Millisecond)
@@ -680,11 +897,11 @@ func (d *driver) waitMounted(mountpoint string, done <-chan error, timeout time.
 		select {
 		case <-d.stop:
 			return errors.New("driver shutting down")
-		case err := <-done:
-			if err == nil {
+		case <-proc.exited:
+			if proc.err == nil {
 				return errors.New("JuiceFS mount process exited before mounting")
 			}
-			return fmt.Errorf("JuiceFS mount failed: %w", err)
+			return fmt.Errorf("JuiceFS mount failed: %w", proc.err)
 		case <-deadline.C:
 			return errors.New("timed out waiting for JuiceFS mount")
 		case <-ticker.C:
@@ -718,6 +935,45 @@ func validID(id string) bool {
 			continue
 		}
 		if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+// parseVolumeName reads a request name. A volume id on its own is a plain
+// name. VOLUME_CONTAINER is the unique name volman builds when the driver
+// advertises UniqueVolumeIds, and volman encodes any underscore in either part
+// as an equals sign.
+func parseVolumeName(name string) (volumeRef, bool) {
+	if validID(name) {
+		return volumeRef{id: name}, true
+	}
+	id, container, found := strings.Cut(name, "_")
+	if !found || !validID(id) || !validContainer(container) {
+		return volumeRef{}, false
+	}
+	return volumeRef{id: id, container: container}, true
+}
+
+func uniqueVolumeName(ref volumeRef) string { return ref.id + "_" + ref.container }
+
+func decodeVolumeRef(r *http.Request) (string, volumeRef, bool) {
+	var req nameRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		return "", volumeRef{}, false
+	}
+	ref, ok := parseVolumeName(req.Name)
+	return req.Name, ref, ok
+}
+
+// validContainer accepts a Diego container guid as volman encodes it.
+func validContainer(container string) bool {
+	if container == "" || len(container) > 255 {
+		return false
+	}
+	for _, r := range container {
+		if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '-' || r == '.' || r == '=') {
 			return false
 		}
 	}

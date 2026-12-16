@@ -1,0 +1,236 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync"
+
+	"github.com/cloudfoundry/juicefs-release/src/cf-volume-driver/fakes"
+	"github.com/cloudfoundry/juicefs-release/src/cf-volume-driver/internal/process"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+const (
+	containerA = "a2e6a385-6c1f-4f3b-8d7e-0c9d5b8e4f10"
+	containerB = "b7c1d2e3-4f5a-4b6c-9d8e-1f2a3b4c5d6e"
+)
+
+// callHandler sends one JSON request to a driver handler and decodes the
+// JSON response.
+func callHandler(handler http.HandlerFunc, body any) map[string]any {
+	encoded, err := json.Marshal(body)
+	Expect(err).NotTo(HaveOccurred())
+	w := httptest.NewRecorder()
+	handler(w, httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(encoded)))
+	var response map[string]any
+	Expect(json.Unmarshal(w.Body.Bytes(), &response)).To(Succeed())
+	return response
+}
+
+// uniqueName is the volume name volman sends for a container when the driver
+// advertises UniqueVolumeIds.
+func uniqueName(volumeID, container string) string { return volumeID + "_" + container }
+
+// mountClients hands out a fresh fake JuiceFS client for every mount. Each
+// client exits when it receives SIGTERM or is killed.
+type mountClients struct {
+	mu      sync.Mutex
+	started []*fakes.FakeProcess
+}
+
+func (c *mountClients) New(string, ...string) process.Process {
+	child, exit := &fakes.FakeProcess{}, make(chan error, 1)
+	child.WaitStub = func() error { return <-exit }
+	child.SignalStub = func(os.Signal) error {
+		select {
+		case exit <- nil:
+		default:
+		}
+		return nil
+	}
+	child.KillStub = func() error {
+		select {
+		case exit <- errors.New("killed"):
+		default:
+		}
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.started = append(c.started, child)
+	return child
+}
+
+func (c *mountClients) client(i int) *fakes.FakeProcess {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.started[i]
+}
+
+func (c *mountClients) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.started)
+}
+
+var _ = Describe("Driver restart", func() {
+	var (
+		root    string
+		boot    string
+		mounts  *fakes.FakeMounts
+		clients *mountClients
+	)
+	BeforeEach(func() {
+		root, boot = GinkgoT().TempDir(), "boot-1"
+		mounts, clients = &fakes.FakeMounts{}, &mountClients{}
+		mounts.MountedReturns(true, nil)
+	})
+	// start builds a driver over the shared state and mount directories and
+	// runs the same startup steps as main.
+	start := func() *driver {
+		d := &driver{volumes: map[string]*volume{}, statePath: filepath.Join(root, "state.json"), mountRoot: filepath.Join(root, "mounts"), cacheRoot: filepath.Join(root, "cache"), baseConfig: map[string]any{"volume": map[string]any{"name": "volume"}}, mounts: mounts, processes: clients, stop: make(chan struct{}), bootID: func() string { return boot }}
+		Expect(d.load()).To(Succeed())
+		Expect(d.recoverMounts()).To(Succeed())
+		return d
+	}
+	mount := func(d *driver, name string) {
+		Expect(callHandler(d.handleCreate, createRequest{Name: name, Opts: map[string]any{"subdir": testSubdir}})["Err"]).To(BeEmpty())
+		response := callHandler(d.handleMount, nameRequest{Name: name})
+		Expect(response["Err"]).To(BeEmpty())
+		Expect(response["Mountpoint"]).To(Equal(filepath.Join(root, "mounts", testVolumeID)))
+	}
+	unmount := func(d *driver, name string) {
+		Expect(callHandler(d.handleUnmount, nameRequest{Name: name})["Err"]).To(BeEmpty())
+	}
+
+	DescribeTable("an Unmount from a container mounted before the restart leaves a newer container's mount in place",
+		func(nameA, nameB string, clientsSurvive bool) {
+			before := start()
+			mount(before, nameA)
+			if !clientsSurvive {
+				before.unmountAll()
+				Expect(clients.client(0).SignalCallCount()).To(Equal(1))
+			}
+
+			after := start()
+			mount(after, nameB)
+			Expect(clients.count()).To(Equal(2))
+			newer := clients.client(1)
+
+			unmount(after, nameA)
+			Expect(newer.SignalCallCount()).To(BeZero())
+			Expect(callHandler(after.handlePath, nameRequest{Name: nameB})["Mountpoint"]).To(Equal(filepath.Join(root, "mounts", testVolumeID)))
+
+			unmount(after, nameB)
+			Expect(newer.SignalCallCount()).To(Equal(1))
+			if clientsSurvive {
+				Expect(clients.client(0).SignalCallCount()).To(BeZero())
+			}
+		},
+		Entry("with per-container names after the clients stopped", uniqueName(testVolumeID, containerA), uniqueName(testVolumeID, containerB), false),
+		Entry("with per-container names after the clients survived", uniqueName(testVolumeID, containerA), uniqueName(testVolumeID, containerB), true),
+		Entry("with plain names after the clients stopped", testVolumeID, testVolumeID, false),
+		Entry("with plain names after the clients survived", testVolumeID, testVolumeID, true),
+	)
+
+	It("forgets plain-name references saved before a reboot", func() {
+		before := start()
+		mount(before, testVolumeID)
+		mount(before, testVolumeID)
+		before.unmountAll()
+
+		Expect(start().volumes[testVolumeID].references()).To(Equal(2))
+		boot = "boot-2"
+		after := start()
+		Expect(after.volumes[testVolumeID].references()).To(BeZero())
+		mount(after, testVolumeID)
+		unmount(after, testVolumeID)
+		Expect(clients.client(1).SignalCallCount()).To(Equal(1))
+	})
+
+	It("keeps the state file readable by a driver that predates the references file", func() {
+		d := start()
+		mount(d, testVolumeID)
+		contents, err := os.ReadFile(filepath.Join(root, "state.json"))
+		Expect(err).NotTo(HaveOccurred())
+		var state map[string]string
+		Expect(json.Unmarshal(contents, &state)).To(Succeed())
+		Expect(state).To(Equal(map[string]string{testVolumeID: testSubdir}))
+		Expect(os.WriteFile(filepath.Join(root, "references.json"), []byte("broken"), 0600)).To(Succeed())
+		Expect(d.load()).To(MatchError(ContainSubstring("parse volume references")))
+	})
+
+	It("counts each container once and ignores Unmounts from containers without a reference", func() {
+		d := start()
+		mount(d, uniqueName(testVolumeID, containerA))
+		mount(d, uniqueName(testVolumeID, containerA))
+		mount(d, uniqueName(testVolumeID, containerB))
+		Expect(clients.count()).To(Equal(1))
+		Expect(d.volumes[testVolumeID].references()).To(Equal(2))
+
+		unmount(d, uniqueName(testVolumeID, "c0ffee00-0000-4000-8000-000000000000"))
+		unmount(d, uniqueName(testVolumeID, containerA))
+		unmount(d, uniqueName(testVolumeID, containerA))
+		Expect(clients.client(0).SignalCallCount()).To(BeZero())
+		Expect(callHandler(d.handleGet, nameRequest{Name: uniqueName(testVolumeID, containerA)})["Volume"]).NotTo(HaveKey("Mountpoint"))
+		Expect(callHandler(d.handlePath, nameRequest{Name: uniqueName(testVolumeID, containerA)})["Err"]).To(Equal("volume is not mounted"))
+		Expect(callHandler(d.handleGet, nameRequest{Name: uniqueName(testVolumeID, containerB)})["Volume"]).To(HaveKeyWithValue("MountCount", BeNumerically("==", 1)))
+		Expect(callHandler(d.handleRemove, nameRequest{Name: uniqueName(testVolumeID, containerB)})["Err"]).To(Equal("cannot remove a mounted volume"))
+		Expect(callHandler(d.handleRemove, nameRequest{Name: uniqueName(testVolumeID, containerA)})["Err"]).To(BeEmpty())
+		Expect(callHandler(d.handleRemove, nameRequest{Name: testVolumeID})["Err"]).To(Equal("cannot remove a mounted volume"))
+
+		unmount(d, uniqueName(testVolumeID, containerB))
+		Expect(clients.client(0).SignalCallCount()).To(Equal(1))
+		Expect(callHandler(d.handleRemove, nameRequest{Name: testVolumeID})["Err"]).To(BeEmpty())
+	})
+
+	It("lists every reference so the rep's startup purge releases the mount", func() {
+		d := start()
+		mount(d, testVolumeID)
+		mount(d, testVolumeID)
+		mount(d, uniqueName(testVolumeID, containerA))
+		mount(d, uniqueName(testVolumeID, containerB))
+		var names []string
+		for _, entry := range callHandler(d.handleList, nameRequest{})["Volumes"].([]any) {
+			names = append(names, entry.(map[string]any)["Name"].(string))
+		}
+		Expect(names).To(ConsistOf(testVolumeID, testVolumeID, uniqueName(testVolumeID, containerA), uniqueName(testVolumeID, containerB)))
+		for _, name := range names {
+			Expect(clients.client(0).SignalCallCount()).To(BeZero())
+			unmount(d, name)
+		}
+		Expect(clients.client(0).SignalCallCount()).To(Equal(1))
+		Expect(d.volumes[testVolumeID].references()).To(BeZero())
+	})
+
+	It("accepts only volume ids and container guids in per-container names", func() {
+		d := start()
+		create := func(name string) any {
+			return callHandler(d.handleCreate, createRequest{Name: name, Opts: map[string]any{"subdir": testSubdir}})["Err"]
+		}
+		Expect(create(uniqueName(testVolumeID, containerA))).To(BeEmpty())
+		Expect(create(uniqueName(testVolumeID, "task=guid.1"))).To(BeEmpty())
+		for _, name := range []string{testVolumeID + "_", testVolumeID + "_a_b", testVolumeID + "_../x", "other_" + containerA, uniqueName(testVolumeID, string(make([]byte, 256)))} {
+			Expect(create(name)).To(Equal("invalid volume id"), name)
+		}
+		other := "0f0f3e4b-1c5d-4e2a-9b7f-2d8c6a4e1b3c"
+		Expect(create(uniqueName(other, containerA))).To(ContainSubstring("subdir matching the volume id"))
+	})
+
+	It("advertises unique volume ids so volman names each container's references", func() {
+		GinkgoT().Setenv("JUICEFS_DRIVER_ADDR", "")
+		dir := GinkgoT().TempDir()
+		Expect(registerDriver(dir)).To(Succeed())
+		data, err := os.ReadFile(filepath.Join(dir, driverName+".json"))
+		Expect(err).NotTo(HaveOccurred())
+		var discovery map[string]any
+		Expect(json.Unmarshal(data, &discovery)).To(Succeed())
+		Expect(discovery).To(HaveKeyWithValue("UniqueVolumeIds", true))
+	})
+})

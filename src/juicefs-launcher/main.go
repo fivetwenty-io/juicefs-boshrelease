@@ -143,8 +143,6 @@ func validateSquash(value string) error {
 }
 
 // normalizeCompression maps the names JuiceFS accepts onto one spelling.
-
-// normalizeCompression maps the names JuiceFS accepts onto one spelling.
 // JuiceFS omits an empty algorithm from the stored settings, which means none.
 func normalizeCompression(value string) string {
 	if value = strings.ToLower(value); value != "" {

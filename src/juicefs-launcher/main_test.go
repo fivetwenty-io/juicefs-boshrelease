@@ -161,7 +161,7 @@ var _ = Describe("Launching JuiceFS", func() {
 			Expect(launch("mount")).To(Succeed())
 			_, args, _, _ = runner.RunArgsForCall(1)
 			Expect(args).To(HaveExactElements(
-				"mount", "--foreground", "--subdir", "", "--cache-dir", "/cache", "--cache-size", "1024", "--backup-meta", "0", "--no-usage-report",
+				"--no-agent", "mount", "--foreground", "--subdir", "", "--cache-dir", "/cache", "--cache-size", "1024", "--backup-meta", "0", "--no-usage-report",
 				"--no-bgjob", "postgres://identity:@database.internal:5432/juicefs", "/mount"))
 		})
 		It("leaves the flag out of other modes", func() {

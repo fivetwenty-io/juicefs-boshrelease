@@ -178,6 +178,16 @@ var _ = Describe("Volume lifecycle", func() {
 		close(d.stop)
 		Expect(d.waitMounted("/mnt", running, time.Hour)).To(MatchError("driver shutting down"))
 	})
+	It("refuses Creates and Mounts once shutdown has begun, even for a volume whose client is running", func() {
+		create()
+		mounts.MountedReturns(true, nil)
+		Expect(call(d.handleMount, nameRequest{Name: testVolumeID})["Err"]).To(BeEmpty())
+		close(d.stop)
+		Expect(call(d.handleCreate, createRequest{Name: testVolumeID, Opts: map[string]any{"subdir": testSubdir}})["Err"]).To(Equal("driver shutting down"))
+		Expect(call(d.handleMount, nameRequest{Name: testVolumeID})["Err"]).To(Equal("driver shutting down"))
+		Expect(d.volumes[testVolumeID].references()).To(Equal(1))
+		Expect(factory.NewCallCount()).To(Equal(1))
+	})
 	It("shuts down every active child", func() {
 		create()
 		mounts.MountedReturns(true, nil)

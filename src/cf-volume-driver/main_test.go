@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -164,6 +165,43 @@ var _ = Describe("Volume lifecycle", func() {
 		call(d.handleMount, nameRequest{Name: testVolumeID})
 		d.unmountAll()
 		Expect(child.SignalCallCount()).To(Equal(1))
+	})
+	Describe("shutdown logging", func() {
+		var logs *bytes.Buffer
+		BeforeEach(func() {
+			logs = &bytes.Buffer{}
+			log.SetOutput(logs)
+			DeferCleanup(func() { log.SetOutput(os.Stderr) })
+			create()
+			mounts.MountedReturns(true, nil)
+			Expect(call(d.handleMount, nameRequest{Name: testVolumeID})["Err"]).To(BeEmpty())
+		})
+		It("logs the start, each stopped mount with its duration, and the end", func() {
+			d.unmountAll()
+			Expect(logs.String()).To(MatchRegexp(`(?s)stopping 1 mount.*stopped mount ` + testVolumeID + ` in \S+.*finished stopping mounts: 1 stopped, 0 failed in \S+`))
+		})
+		It("logs a mount that had to be killed", func() {
+			d.shutdownTimeout = time.Nanosecond
+			child.SignalStub = nil
+			child.KillStub = func() error { exited <- errors.New("killed"); return nil }
+			d.unmountAll()
+			Expect(logs.String()).To(MatchRegexp(`killed mount ` + testVolumeID + ` after \S+ because it did not exit on TERM`))
+			Expect(logs.String()).To(ContainSubstring("1 stopped, 0 failed"))
+		})
+		It("logs a mount that could not be stopped", func() {
+			d.shutdownTimeout = time.Nanosecond
+			child.SignalStub = func(os.Signal) error { return errors.New("no such process") }
+			child.KillStub = func() error { exited <- errors.New("killed"); return errors.New("permission denied") }
+			d.unmountAll()
+			Expect(logs.String()).To(MatchRegexp(`failed to stop mount ` + testVolumeID + ` after \S+: .*permission denied`))
+			Expect(logs.String()).To(ContainSubstring("0 stopped, 1 failed"))
+		})
+		It("logs the start and end when no mount is active", func() {
+			d.volumes = map[string]*volume{}
+			d.unmountAll()
+			Expect(logs.String()).To(ContainSubstring("stopping 0 mounts"))
+			Expect(logs.String()).To(ContainSubstring("0 stopped, 0 failed"))
+		})
 	})
 	It("signals every active child before waiting for any of them on shutdown", func() {
 		// Each child exits only after both have been signaled, so a shutdown

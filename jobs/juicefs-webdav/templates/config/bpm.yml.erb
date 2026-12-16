@@ -1,0 +1,21 @@
+<%
+  cert_set = p('juicefs.webdav.tls.certificate', '').to_s.strip != ''
+  key_set  = p('juicefs.webdav.tls.key', '').to_s.strip != ''
+  if cert_set != key_set
+    raise "#{cert_set ? 'juicefs.webdav.tls.certificate' : 'juicefs.webdav.tls.key'} is set but #{cert_set ? 'juicefs.webdav.tls.key' : 'juicefs.webdav.tls.certificate'} is not. Set both halves of the key pair for TLS, or neither for plain HTTP."
+  end
+-%>
+---
+# The wrapper script sources config/env.sh, which holds the secrets, and
+# then execs juicefs.  This file carries no secrets.
+processes:
+- name: juicefs-webdav
+  executable: /var/vcap/jobs/juicefs-webdav/bin/run
+
+  limits:
+    open_files: <%= p('juicefs.webdav.bpm.open_files') %>
+
+  ephemeral_disk: true
+
+  hooks:
+    pre_start: /var/vcap/jobs/juicefs-webdav/bin/pre-start

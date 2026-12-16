@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Rebases main onto upstream/main, re-mirrors the vendored blobs, runs
+# every suite, builds a dev release, and force-pushes main with a lease.
+# The script stops at the first failure.
+set -euo pipefail
+
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+tarball=${DEV_TARBALL:-${TMPDIR:-/tmp}/juicefs-ocfp-dev.tgz}
+
+git fetch upstream
+git fetch cf-fork
+git switch main
+git rebase upstream/main
+git submodule update --init --recursive
+scripts/mirror-upstream-blobs
+ruby tests/render_templates.rb
+scripts/test-go
+bundle exec rspec
+bosh create-release --force --tarball "$tarball"
+git push --force-with-lease origin main

@@ -37,7 +37,7 @@ properties:
     description: Name of the shared volume.
     default: juicefs-poc
   juicefs.volume.initialize:
-    description: Initialize an unformatted filesystem in the mount launcher on the bootstrap instance, retrying until backends and any local proxy are ready. On an existing filesystem it changes only the trash retention and the quotas and bandwidth limits that are set; compression, block size, and hash prefix stay as they are.
+    description: Initialize an unformatted filesystem in the mount launcher on the bootstrap instance, retrying until backends and any local proxy are ready. On an existing filesystem it changes only the trash retention, the quotas and bandwidth limits that are set, and the storage type and bucket, which JuiceFS tests before it saves them; the object store keys, compression, block size, and hash prefix stay as they are.
     default: false
   juicefs.volume.trash_days:
     description: Days that removed files and the slices left behind by overwrites and compaction stay in JuiceFS trash before their space is freed (juicefs format and juicefs config --trash-days). 0 turns trash off, so space is freed within seconds of removal, with the hourly background job finishing anything the mount's delete slots could not take. Applied by the instance that initializes the filesystem, to new and existing filesystems alike. Must be an integer from 0 to 36500.

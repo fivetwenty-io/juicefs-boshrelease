@@ -484,6 +484,10 @@ If an app retains a disconnected FUSE mount, restart it. The volume driver
 counts references per container, so the old container's delayed unmount does
 not stop the mount that the restarted app uses.
 
+Restarting the driver job by hand with `monit restart juicefs_volume_driver` stops every JuiceFS mount client on the cell. Containers that were created before the restart then get "Transport endpoint is not connected" on their volume until their app is restarted, even though CF still shows them as running. A BOSH deploy is not affected, because the cell drains its containers before the job stops. When we restart the driver by hand, we restart the bound apps on that cell afterward.
+
+When a mount stops while a file is open, the JuiceFS client waits 30 seconds, flushes, and then logs a "force exit" line at ERROR level, even when the flush returned no error. That line is expected and harmless when the flush line just before it ends in `<nil>`. The driver log then reports the mount as stopped, and a stop of a busy mount always takes the full 30 seconds.
+
 Release-owned Go modules use Ginkgo v2/Gomega with Counterfeiter fakes for process,
 mount-system, command execution, HTTP, and database boundaries. Real temporary
 directories exercise filesystem persistence, while subprocess adapter tests

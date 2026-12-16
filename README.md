@@ -480,9 +480,9 @@ prevent PostgreSQL checkpoints, causing metadata EIO errors across all mounts.
 `deployment/operations/non-ha-validation.yml` sets the backend persistent disk
 to 50 GiB; increase its `persistent_disk` value for larger workloads.
 Preserve the disk and recover the database before reconnecting affected clients.
-If an app retains a disconnected FUSE mount, stop it and wait for its volume
-unmount to finish before starting it again; an immediate restart can race the
-old container's delayed unmount.
+If an app retains a disconnected FUSE mount, restart it. The volume driver
+counts references per container, so the old container's delayed unmount does
+not stop the mount that the restarted app uses.
 
 Release-owned Go modules use Ginkgo v2/Gomega with Counterfeiter fakes for process,
 mount-system, command execution, HTTP, and database boundaries. Real temporary

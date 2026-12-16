@@ -27,6 +27,14 @@ type Mounts interface {
 	Unmount(string) error
 }
 
+// Directories creates and removes the driver's mount directories. A dead FUSE
+// mount fails stat with ENOTCONN, so both fail at its mountpoint until the
+// mount is detached.
+type Directories interface {
+	MkdirAll(string, os.FileMode) error
+	Remove(string) error
+}
+
 type FactoryImpl struct{}
 
 func (FactoryImpl) New(path string, args ...string) Process {

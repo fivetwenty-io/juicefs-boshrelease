@@ -21,8 +21,10 @@ class RenderContext
     @spec = OpenStruct.new(id: 'local-vm', bootstrap: bootstrap)
   end
 
-  def p(name)
-    @properties.fetch(name)
+  # Like BOSH, a default given here applies when the property is unset.
+  def p(name, *default)
+    value = @properties.fetch(name)
+    value.nil? && !default.empty? ? default.first : value
   end
 
   def link(name)
@@ -343,6 +345,39 @@ class FormatSettingsTemplatesTest < Minitest::Test
     ['true', 1, ''].each do |prefix|
       assert_raises(RuntimeError, "hash_prefix #{prefix.inspect}") { render_volume('juicefs.volume.hash_prefix' => prefix) }
       assert_raises(RuntimeError, "hash_prefix #{prefix.inspect}") { render_format('juicefs.volume.hash_prefix' => prefix) }
+    end
+  end
+end
+
+class QuotaTemplatesTest < Minitest::Test
+  include VolumeSettingsRendering
+
+  def test_quotas_are_left_to_juicefs_unless_they_are_set
+    [render_volume, render_format].each do |volume|
+      refute volume.key?('capacityGiB')
+      refute volume.key?('inodes')
+    end
+  end
+
+  def test_mounter_and_format_errand_render_configured_quotas
+    props = {'juicefs.volume.capacity_gib' => 100, 'juicefs.volume.inodes' => 1000000}
+    [render_volume(props), render_format(props)].each do |volume|
+      assert_equal 100, volume['capacityGiB']
+      assert_equal 1000000, volume['inodes']
+    end
+    zero = {'juicefs.volume.capacity_gib' => 0, 'juicefs.volume.inodes' => 0}
+    assert_equal({'capacityGiB' => 0, 'inodes' => 0}, render_volume(zero).slice('capacityGiB', 'inodes'))
+    assert_equal 8589934591, render_format('juicefs.volume.capacity_gib' => 8589934591)['capacityGiB']
+  end
+
+  def test_rejects_quotas_the_launcher_cannot_pass_to_juicefs
+    [-1, 8589934592, '100', 1.5, true].each do |capacity|
+      assert_raises(RuntimeError, "capacity_gib #{capacity.inspect}") { render_volume('juicefs.volume.capacity_gib' => capacity) }
+      assert_raises(RuntimeError, "capacity_gib #{capacity.inspect}") { render_format('juicefs.volume.capacity_gib' => capacity) }
+    end
+    [-1, '100', 1.5, false].each do |inodes|
+      assert_raises(RuntimeError, "inodes #{inodes.inspect}") { render_volume('juicefs.volume.inodes' => inodes) }
+      assert_raises(RuntimeError, "inodes #{inodes.inspect}") { render_format('juicefs.volume.inodes' => inodes) }
     end
   end
 end

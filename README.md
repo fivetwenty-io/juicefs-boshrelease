@@ -52,8 +52,8 @@ The backend group updates first, using BOSH's default serial instance-group
 updates. The mount initializes missing filesystem metadata in its supervised launcher, only
 on `spec.bootstrap` when `juicefs.volume.initialize` is enabled.
 `juicefs format --no-update` leaves existing filesystems unchanged, and
-`juicefs config --trash-days` then brings only their trash retention to
-`juicefs.volume.trash_days`. Backend errors fail startup.
+`juicefs config` then brings only their trash retention and any configured
+quotas to the job properties. Backend errors fail startup.
 
 The default CF runtime-config adds the volume driver to upstream cf-deployment's
 `diego-cell` group; an instant-bosh compatibility variant targets its consolidated
@@ -361,6 +361,8 @@ retention period. Set these properties on `juicefs-volume`, or on the
 | `juicefs.volume.compression` | `lz4` | Block compression of a new filesystem, one of `lz4`, `zstd`, or `none`. An existing filesystem keeps its own, because JuiceFS cannot change it. |
 | `juicefs.volume.block_size_kib` | `4096` | Block size in KiB of a new filesystem, a power of two from 64 to 16384. An existing filesystem keeps its own. |
 | `juicefs.volume.hash_prefix` | `false` | Adds a hash prefix to the object names of a new filesystem, for object stores that shard by key prefix. An existing filesystem keeps its own. |
+| `juicefs.volume.capacity_gib` | unset | Hard quota on the space of the whole filesystem in GiB. `0` removes it. When set, it applies to new and existing filesystems on every start. |
+| `juicefs.volume.inodes` | unset | Hard quota on the number of files and directories. `0` removes it. When set, it applies to new and existing filesystems on every start. |
 
 When the configured compression, block size, or hash prefix differs from the one
 an existing filesystem was formatted with, the launcher writes one line that

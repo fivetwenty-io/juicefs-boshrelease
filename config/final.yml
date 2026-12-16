@@ -1,5 +1,6 @@
-name: juicefs
+---
+name: juicefs-ocfp
 blobstore:
-  provider: gcs
+  provider: s3
   options:
-    bucket_name: juicefs-release-blobs
+    bucket_name: juicefs-boshrelease

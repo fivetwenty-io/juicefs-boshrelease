@@ -33,13 +33,13 @@ properties:
     description: Metadata backend with type (postgres or mysql), host, port, database, user, password and optional connection options. Set only on the provider mounter; consumers use juicefs_volume.
     default: {}
   juicefs.storage:
-    description: Object backend with type (webdav, s3 or wasb for Azure Blob), bucket URL, access_key, secret_key, optional session_token, ca_cert, managed_identity (boolean) and managed_identity_client_id. Set only on the provider mounter.
+    description: Object backend with type (webdav, s3 or wasb for Azure Blob), bucket URL, access_key, secret_key, optional session_token, ca_cert, managed_identity (boolean) and managed_identity_client_id. Set only on the provider mounter. New keys reach an existing filesystem only through the launcher's admin rotate-keys; see docs/object-store-key-rotation.md.
     default: {}
   juicefs.volume.name:
     description: Name of the shared volume.
     default: juicefs-poc
   juicefs.volume.initialize:
-    description: Initialize an unformatted filesystem in the mount launcher on the bootstrap instance, retrying until backends and any local proxy are ready. On an existing filesystem it changes only the trash retention, the quotas and bandwidth limits that are set, and the storage type and bucket, which JuiceFS tests before it saves them; the object store keys, compression, block size, and hash prefix stay as they are.
+    description: Initialize an unformatted filesystem in the mount launcher on the bootstrap instance, retrying until backends and any local proxy are ready. On an existing filesystem it changes only the trash retention, the quotas and bandwidth limits that are set, and the storage type and bucket, which JuiceFS tests before it saves them; the object store keys, compression, block size, and hash prefix stay as they are. The launcher's admin rotate-keys applies new object store keys.
     default: false
   juicefs.volume.trash_days:
     description: Days that removed files and the slices left behind by overwrites and compaction stay in JuiceFS trash before their space is freed (juicefs format and juicefs config --trash-days). 0 turns trash off, so space is freed within seconds of removal, with the hourly background job finishing anything the mount's delete slots could not take. Applied by the instance that initializes the filesystem, to new and existing filesystems alike. Must be an integer from 0 to 36500.

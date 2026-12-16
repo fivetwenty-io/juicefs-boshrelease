@@ -347,7 +347,9 @@ data migration. On every start, the mount that initializes the filesystem runs
 then points the existing filesystem at it, so a new endpoint for the same bucket
 reaches every client. It never copies metadata or objects, so change the bucket
 only to reach the same objects by another address. The object store keys of an
-existing filesystem stay as they are.
+existing filesystem stay as they are until an operator runs the launcher's
+`admin rotate-keys`, as
+[Rotating the object store keys](docs/object-store-key-rotation.md) describes.
 
 The linked PostgreSQL/WebDAV configuration is validated on the live POC;
 MySQL/S3/Azure Blob support has configuration tests but has not been integration-tested.

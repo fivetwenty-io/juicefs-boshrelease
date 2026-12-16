@@ -48,7 +48,11 @@ var errShuttingDown = errors.New("driver shutting down")
 // without UniqueVolumeIds. Those references cannot be told apart, so they are
 // counted, and the count is persisted across driver restarts so an Unmount
 // from a container that mounted before the restart is absorbed by its own
-// reference and never stops a mount that a newer container uses.
+// reference and never stops a mount that a newer container uses. Counting is
+// not fully safe. The executor sends an Unmount for every volume a container
+// binds, even one whose Mount it never sent because an earlier Mount failed,
+// and that Unmount takes another container's count. Only a rep restart, after
+// which volman reads the current spec, ends that risk.
 //
 // Starting and stopping a client can take many seconds, so neither holds d.mu.
 // busy is set while either is in progress and is closed when it ends. Other

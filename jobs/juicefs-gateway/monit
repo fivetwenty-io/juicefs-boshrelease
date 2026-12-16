@@ -1,0 +1,5 @@
+check process juicefs-gateway
+  with pidfile /var/vcap/sys/run/bpm/juicefs-gateway/juicefs-gateway.pid
+  start program "/var/vcap/jobs/bpm/bin/bpm start juicefs-gateway"
+  stop program "/var/vcap/jobs/bpm/bin/bpm stop juicefs-gateway"
+  group vcap

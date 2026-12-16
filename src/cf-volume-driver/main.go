@@ -91,6 +91,7 @@ type driver struct {
 	stop            chan struct{}
 	processes       process.Factory
 	mounts          process.Mounts
+	dirs            process.Directories
 	shutdownTimeout time.Duration
 	bootID          func() string
 }
@@ -438,7 +439,7 @@ func (d *driver) forgetIdleVolumes() {
 // same volume reuses it.
 func (d *driver) removeMountFiles(id string) {
 	for _, path := range []string{filepath.Join(d.mountRoot, id), filepath.Join(d.mountRoot, id+".json")} {
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := d.directories().Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			log.Printf("volume driver: remove %s: %v", path, err)
 		}
 	}
@@ -548,6 +549,14 @@ func (d *driver) handleMount(w http.ResponseWriter, r *http.Request) {
 		// The client exited on its own and its mount is dead. A fresh client
 		// replaces it instead of handing the dead mount to another container.
 		log.Printf("volume driver: JuiceFS client for %s exited (%v), starting a new one", ref.id, v.proc.err)
+		// The dead mount is detached before the client is dropped. When the
+		// detach fails, the client stays, so the stop that follows the last
+		// Unmount tries the detach again. A lazy detach does not block, so it
+		// runs under d.mu.
+		if err := d.detachStale(v.Mountpoint); err != nil {
+			write(w, mountResponse{Err: err.Error()})
+			return
+		}
 		v.proc, v.Mountpoint = nil, ""
 	}
 	if v.proc == nil {
@@ -636,13 +645,19 @@ func (d *driver) startClient(id string, v *volume) error {
 func (d *driver) launch(id, subdir string) (*mountProcess, string, error) {
 	mountpoint := filepath.Join(d.mountRoot, id)
 	cache := filepath.Join(d.cacheRoot, id)
-	if err := os.MkdirAll(mountpoint, 0755); err != nil {
+	dirs := d.directories()
+	if err := dirs.MkdirAll(d.mountRoot, 0755); err != nil {
 		return nil, "", err
 	}
-	if err := os.MkdirAll(cache, 0700); err != nil {
-		return nil, "", err
-	}
+	// A dead mount that a crashed client left fails every stat, so its
+	// directory can be made only once the mount is detached.
 	if err := d.detachStale(mountpoint); err != nil {
+		return nil, "", err
+	}
+	if err := dirs.MkdirAll(mountpoint, 0755); err != nil {
+		return nil, "", err
+	}
+	if err := dirs.MkdirAll(cache, 0700); err != nil {
 		return nil, "", err
 	}
 	if err := d.writeMountConfig(id, subdir, mountpoint, cache); err != nil {
@@ -1076,6 +1091,18 @@ func (d *driver) processShutdownTimeout() time.Duration {
 
 func (hostMounts) Mounted(path string) (bool, error) { return isMounted(path) }
 func (hostMounts) Unmount(path string) error         { return syscall.Unmount(path, syscall.MNT_DETACH) }
+
+type hostDirectories struct{}
+
+func (hostDirectories) MkdirAll(path string, perm os.FileMode) error { return os.MkdirAll(path, perm) }
+func (hostDirectories) Remove(path string) error                     { return os.Remove(path) }
+
+func (d *driver) directories() process.Directories {
+	if d.dirs != nil {
+		return d.dirs
+	}
+	return hostDirectories{}
+}
 
 func (d *driver) mountSystem() process.Mounts {
 	if d.mounts != nil {

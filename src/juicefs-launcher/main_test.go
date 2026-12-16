@@ -180,6 +180,38 @@ var _ = Describe("Launching JuiceFS", func() {
 			Expect(args).To(ContainElement("--no-bgjob"))
 		})
 	})
+	Describe("metadata backup interval", func() {
+		It("passes the configured interval in seconds", func() {
+			cfg.Volume.BackupMeta = 3600
+			Expect(launch("mount")).To(Succeed())
+			_, args, _, _ := runner.RunArgsForCall(0)
+			Expect(args).To(ContainElements("--backup-meta", "3600"))
+		})
+		It("turns the backup off when no interval is set", func() {
+			Expect(launch("mount")).To(Succeed())
+			_, args, _, _ := runner.RunArgsForCall(0)
+			Expect(args).To(ContainElements("--backup-meta", "0"))
+		})
+		It("accepts the shortest interval JuiceFS allows", func() {
+			cfg.Volume.BackupMeta = 300
+			Expect(launch("mount")).To(Succeed())
+		})
+		DescribeTable("rejects an interval JuiceFS would refuse or misread", func(seconds int) {
+			cfg.Volume.BackupMeta = seconds
+			Expect(launch("mount")).To(MatchError(MatchRegexp("invalid backup meta interval")))
+			Expect(runner.RunCallCount()).To(BeZero())
+		},
+			Entry("negative", -1),
+			Entry("under five minutes", 299),
+			Entry("above one year", 31536001),
+		)
+		It("reads the interval from the rendered configuration", func() {
+			Expect(os.WriteFile(path, []byte(`{"metadata":{"type":"postgres","host":"database.internal","user":"identity","database":"juicefs"},"storage":{"type":"wasb","bucket":"https://container.blob.core.windows.net","access_key":"account"},"volume":{"name":"volume","mountPoint":"/mount","backupMeta":3600}}`), 0600)).To(Succeed())
+			Expect(runWith("mount", path, runner, signals, func() error { return nil })).To(Succeed())
+			_, args, _, _ := runner.RunArgsForCall(0)
+			Expect(args).To(ContainElements("--backup-meta", "3600"))
+		})
+	})
 	Describe("compression of an existing filesystem", func() {
 		var logs *bytes.Buffer
 		BeforeEach(func() {

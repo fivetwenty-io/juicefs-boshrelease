@@ -90,7 +90,7 @@ var _ = Describe("Volume lifecycle", func() {
 		Expect(child.SignalCallCount()).To(BeZero())
 		Expect(call(d.handleUnmount, nameRequest{Name: testVolumeID})["Err"]).To(BeEmpty())
 		Expect(child.SignalArgsForCall(0)).To(Equal(syscall.SIGTERM))
-		Expect(d.volumes[testVolumeID].references()).To(BeZero())
+		Expect(d.volumes).To(BeEmpty())
 		Expect(call(d.handleRemove, nameRequest{Name: testVolumeID})["Err"]).To(BeEmpty())
 		Expect(d.volumes).To(BeEmpty())
 	})
@@ -115,8 +115,7 @@ var _ = Describe("Volume lifecycle", func() {
 		create()
 		child.StartReturns(errors.New("exec failed"))
 		Expect(call(d.handleMount, nameRequest{Name: testVolumeID})["Err"]).To(ContainSubstring("exec failed"))
-		Expect(d.volumes[testVolumeID].references()).To(BeZero())
-		Expect(d.volumes[testVolumeID].proc).To(BeNil())
+		Expect(d.volumes).To(BeEmpty())
 	})
 	It("terminates a process when mount inspection fails", func() {
 		create()
@@ -124,7 +123,7 @@ var _ = Describe("Volume lifecycle", func() {
 		mounts.MountedReturnsOnCall(0, false, nil)
 		Expect(call(d.handleMount, nameRequest{Name: testVolumeID})["Err"]).To(ContainSubstring("mountinfo unavailable"))
 		Expect(child.SignalCallCount()).To(Equal(1))
-		Expect(d.volumes[testVolumeID].proc).To(BeNil())
+		Expect(d.volumes).To(BeEmpty())
 		Eventually(func() bool { return len(exited) == 0 }).Should(BeTrue())
 	})
 	It("rejects a mount of a volume that was never created", func() {
@@ -154,9 +153,11 @@ var _ = Describe("Volume lifecycle", func() {
 	It("recovers stale mounts without inventing references", func() {
 		create()
 		mounts.MountedReturns(true, nil)
+		d.volumes[testVolumeID].legacyRefs = 1
+		d.volumes[testVolumeID].containers = map[string]struct{}{containerA: {}}
 		Expect(d.recoverMounts()).To(Succeed())
 		Expect(mounts.UnmountArgsForCall(0)).To(Equal(filepath.Join(d.mountRoot, testVolumeID)))
-		Expect(d.volumes[testVolumeID].references()).To(BeZero())
+		Expect(d.volumes[testVolumeID].references()).To(Equal(1))
 		mounts.UnmountReturns(errors.New("busy"))
 		Expect(d.recoverMounts()).To(MatchError(ContainSubstring("busy")))
 		mounts.MountedReturns(false, errors.New("inspection failed"))
@@ -259,7 +260,7 @@ var _ = Describe("Volume lifecycle", func() {
 		child.KillStub = func() error { exitChannel <- errors.New("killed"); return nil }
 		Expect(call(d.handleUnmount, nameRequest{Name: testVolumeID})["Err"]).To(BeEmpty())
 		Expect(child.KillCallCount()).To(Equal(1))
-		Expect(d.volumes[testVolumeID].references()).To(BeZero())
+		Expect(d.volumes).To(BeEmpty())
 	})
 	It("returns paths and lists and makes absent unmount/remove idempotent", func() {
 		create()

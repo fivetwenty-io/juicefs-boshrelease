@@ -70,6 +70,7 @@ var _ = Describe("Concurrent requests", func() {
 		})
 
 		It("starts the next client for the same volume only after the stopping one exits", func() {
+			create(testVolumeID, uniqueName(testVolumeID, containerB))
 			mounted := inBackground(mountName(uniqueName(testVolumeID, containerB)))
 			Consistently(mounted, 200*time.Millisecond).ShouldNot(Receive())
 			Expect(clients.count()).To(Equal(1))
@@ -79,6 +80,21 @@ var _ = Describe("Concurrent requests", func() {
 			Eventually(mounted).Should(Receive(HaveKeyWithValue("Mountpoint", filepath.Join(d.mountRoot, testVolumeID))))
 			Expect(clients.count()).To(Equal(2))
 			Expect(d.volumes[testVolumeID].references()).To(Equal(1))
+		})
+
+		It("keeps the volume entry while its client stops and drops it afterward", func() {
+			hasVolume := func() bool {
+				d.mu.Lock()
+				defer d.mu.Unlock()
+				return d.volumes[testVolumeID] != nil
+			}
+			Expect(callHandler(d.handleUnmount, nameRequest{Name: testVolumeID})["Err"]).To(BeEmpty())
+			Expect(callHandler(d.handleUnmount, nameRequest{Name: uniqueName(testVolumeID, containerB)})["Err"]).To(BeEmpty())
+			Expect(hasVolume()).To(BeTrue())
+
+			clients.release(0)
+			Eventually(unmounted).Should(Receive(HaveKeyWithValue("Err", "")))
+			Expect(hasVolume()).To(BeFalse())
 		})
 
 		It("keeps the volume from being removed until the stop finishes", func() {
@@ -118,7 +134,7 @@ var _ = Describe("Concurrent requests", func() {
 			Eventually(first).Should(Receive(HaveKeyWithValue("Err", "driver shutting down")))
 			Expect(clients.client(0).SignalCallCount()).To(Equal(1))
 			d.unmountAll()
-			Expect(d.volumes[testVolumeID].proc).To(BeNil())
+			Expect(d.volumes).To(BeEmpty())
 		})
 	})
 })

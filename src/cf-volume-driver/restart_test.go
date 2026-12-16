@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -183,8 +184,59 @@ var _ = Describe("Driver restart", func() {
 		var state map[string]string
 		Expect(json.Unmarshal(contents, &state)).To(Succeed())
 		Expect(state).To(Equal(map[string]string{testVolumeID: testSubdir}))
-		Expect(os.WriteFile(filepath.Join(root, "references.json"), []byte("broken"), 0600)).To(Succeed())
-		Expect(d.load()).To(MatchError(ContainSubstring("parse volume references")))
+	})
+
+	DescribeTable("starts with a warning when the references file is torn",
+		func(contents string) {
+			logs := &bytes.Buffer{}
+			log.SetOutput(logs)
+			DeferCleanup(func() { log.SetOutput(os.Stderr) })
+			before := start()
+			mount(before, testVolumeID)
+			before.unmountAll()
+			Expect(os.WriteFile(filepath.Join(root, "references.json"), []byte(contents), 0600)).To(Succeed())
+
+			after := start()
+			Expect(logs.String()).To(ContainSubstring("ignoring unreadable volume references"))
+			Expect(filepath.Join(root, "references.json.corrupt")).To(BeAnExistingFile())
+			Expect(after.volumes).To(BeEmpty())
+			mount(after, testVolumeID)
+			unmount(after, testVolumeID)
+			Expect(clients.client(1).SignalCallCount()).To(Equal(1))
+		},
+		Entry("with broken JSON", "broken"),
+		Entry("with an empty file", ""),
+	)
+
+	It("writes the plain-name counts before the volume list, so a failed save leaves the counts high", func() {
+		d := start()
+		mount(d, testVolumeID)
+		Expect(os.Mkdir(filepath.Join(root, "state.json.tmp"), 0700)).To(Succeed())
+		Expect(callHandler(d.handleCreate, createRequest{Name: testVolumeID, Opts: map[string]any{"subdir": testSubdir}})["Err"]).NotTo(BeEmpty())
+		Expect(callHandler(d.handleMount, nameRequest{Name: testVolumeID})["Err"]).NotTo(BeEmpty())
+		contents, err := os.ReadFile(filepath.Join(root, "references.json"))
+		Expect(err).NotTo(HaveOccurred())
+		var references persistedReferences
+		Expect(json.Unmarshal(contents, &references)).To(Succeed())
+		Expect(references.Legacy).To(HaveKeyWithValue(testVolumeID, 2))
+		Expect(d.volumes[testVolumeID].references()).To(Equal(1))
+	})
+
+	It("leaves no temporary files beside the state", func() {
+		d := start()
+		mount(d, testVolumeID)
+		entries, err := os.ReadDir(root)
+		Expect(err).NotTo(HaveOccurred())
+		var names []string
+		for _, entry := range entries {
+			names = append(names, entry.Name())
+		}
+		Expect(names).To(ConsistOf("state.json", "references.json", "mounts", "cache"))
+		for _, name := range []string{"state.json", "references.json"} {
+			info, err := os.Stat(filepath.Join(root, name))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(info.Mode().Perm()).To(Equal(os.FileMode(0600)))
+		}
 	})
 
 	It("counts each container once and ignores Unmounts from containers without a reference", func() {

@@ -79,6 +79,9 @@ type config struct {
 		// BackupMeta is the interval in seconds between metadata backups to the
 		// object storage. 0 turns the backups off.
 		BackupMeta int `json:"backupMeta"`
+		// MetricsAddress is the host and port where the mount exports Prometheus
+		// metrics. Without it, JuiceFS picks its own default.
+		MetricsAddress string `json:"metricsAddress"`
 	} `json:"volume"`
 	// Encryption is the encryption at rest of the object store data. Format
 	// stores the RSA key from RSAKeyFile in the metadata of a new filesystem,
@@ -110,6 +113,22 @@ func validateBackupMeta(seconds int) error {
 		return nil
 	}
 	return fmt.Errorf("invalid backup meta interval %d: want 0 or %d to %d seconds", seconds, minBackupMetaSeconds, maxBackupMetaSeconds)
+}
+
+// validateMetricsAddress accepts an empty address, which leaves the JuiceFS
+// default in place, or a host and a port from 1 to 65535.
+func validateMetricsAddress(address string) error {
+	if address == "" {
+		return nil
+	}
+	_, port, err := net.SplitHostPort(address)
+	if err == nil {
+		number, parseErr := strconv.ParseUint(port, 10, 16)
+		if parseErr == nil && number > 0 {
+			return nil
+		}
+	}
+	return fmt.Errorf("invalid metrics address %q: want host:port", address)
 }
 
 // compressions are the algorithms JuiceFS accepts for format --compress.
@@ -543,6 +562,9 @@ func runWith(mode, configPath string, runner command.Runner, signals <-chan os.S
 		if err := validateBackupMeta(cfg.Volume.BackupMeta); err != nil {
 			return err
 		}
+		if err := validateMetricsAddress(cfg.Volume.MetricsAddress); err != nil {
+			return err
+		}
 		args := []string{"--no-agent", "mount", "--foreground", "--subdir", cfg.Volume.Subdir, "--cache-dir", cfg.Volume.CacheDir, "--cache-size", fmt.Sprint(cfg.Volume.CacheSizeMiB), "--backup-meta", strconv.Itoa(cfg.Volume.BackupMeta), "--no-usage-report"}
 		if cfg.Volume.AllSquash != "" {
 			if err := validateSquash(cfg.Volume.AllSquash); err != nil {
@@ -552,6 +574,9 @@ func runWith(mode, configPath string, runner command.Runner, signals <-chan os.S
 		}
 		if cfg.Volume.NoBGJob {
 			args = append(args, "--no-bgjob")
+		}
+		if cfg.Volume.MetricsAddress != "" {
+			args = append(args, "--metrics", cfg.Volume.MetricsAddress)
 		}
 		commands = [][]string{append(args, metaURL, cfg.Volume.MountPoint)}
 	case "quota":

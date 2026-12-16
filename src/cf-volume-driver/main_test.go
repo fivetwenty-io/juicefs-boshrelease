@@ -123,7 +123,9 @@ var _ = Describe("Volume lifecycle", func() {
 		mounts.MountedReturnsOnCall(0, false, nil)
 		Expect(call(d.handleMount, nameRequest{Name: testVolumeID})["Err"]).To(ContainSubstring("mountinfo unavailable"))
 		Expect(child.SignalCallCount()).To(Equal(1))
-		Expect(d.volumes).To(BeEmpty())
+		// The driver cannot tell whether the mountpoint is still mounted, so
+		// it keeps the volume rather than forget a mount it cannot see.
+		Expect(d.volumes).To(HaveKey(testVolumeID))
 		Eventually(func() bool { return len(exited) == 0 }).Should(BeTrue())
 	})
 	It("rejects a mount of a volume that was never created", func() {

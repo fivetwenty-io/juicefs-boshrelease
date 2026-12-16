@@ -197,4 +197,27 @@ var _ = Describe("Dead mounts", func() {
 		Expect(d.volumes).To(BeEmpty())
 		Expect(mountpoint()).NotTo(BeADirectory())
 	})
+
+	It("keeps a volume in state while its dead mount cannot be detached, and detaches it after a restart", func() {
+		d := start()
+		Expect(mountResponse(d, nameA)["Err"]).To(BeEmpty())
+		crash(d, 0)
+		table.failUnmounts(errors.New("device or resource busy"))
+		Expect(mountResponse(d, nameB)["Err"]).NotTo(BeEmpty())
+		Expect(callHandler(d.handleUnmount, nameRequest{Name: nameA})["Err"]).To(BeEmpty())
+		Expect(callHandler(d.handleUnmount, nameRequest{Name: nameB})["Err"]).To(BeEmpty())
+
+		Expect(table.Mounted(mountpoint())).To(BeTrue())
+		Expect(d.volumes).To(HaveKey(testVolumeID))
+		contents, err := os.ReadFile(filepath.Join(root, "state.json"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(contents)).To(ContainSubstring(testVolumeID))
+
+		table.failUnmounts(nil)
+		after := start()
+		Expect(table.Mounted(mountpoint())).To(BeFalse())
+		Expect(after.volumes).To(BeEmpty())
+		Expect(mountResponse(after, nameB)["Err"]).To(BeEmpty())
+		Expect(clients.count()).To(Equal(2))
+	})
 })

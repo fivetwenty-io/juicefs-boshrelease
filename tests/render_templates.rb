@@ -552,6 +552,32 @@ class BackgroundJobsTemplatesTest < Minitest::Test
   end
 end
 
+class MetadataBackupTemplatesTest < Minitest::Test
+  METADATA = {'type' => 'postgres', 'host' => 'database.internal', 'database' => 'juicefs', 'user' => 'identity', 'password' => 'secret'}
+  STORAGE = {'type' => 's3', 'bucket' => 'https://objects.example.com/juicefs', 'access_key' => 'key', 'secret_key' => 'secret'}
+
+  def render_mounter(properties = {})
+    props = {'juicefs.metadata' => METADATA, 'juicefs.storage' => STORAGE}.merge(properties)
+    JSON.parse(RenderContext.new('juicefs-volume', props).render('juicefs-volume', 'config.json.erb'))['volume']
+  end
+
+  def test_backups_are_off_by_default
+    assert_equal 0, render_mounter['backupMeta']
+    assert_equal 0, render_mounter('juicefs.volume.backup_meta' => nil)['backupMeta']
+  end
+
+  def test_passes_the_interval_in_seconds
+    assert_equal 3600, render_mounter('juicefs.volume.backup_meta' => 3600)['backupMeta']
+    assert_equal 300, render_mounter('juicefs.volume.backup_meta' => 300)['backupMeta']
+  end
+
+  def test_rejects_intervals_the_launcher_cannot_pass_to_juicefs
+    [-1, 299, 31_536_001, '3600', 1.5, true].each do |seconds|
+      assert_raises(RuntimeError, "backup_meta #{seconds.inspect}") { render_mounter('juicefs.volume.backup_meta' => seconds) }
+    end
+  end
+end
+
 class BrokerControlScriptTest < Minitest::Test
   # Renders ctl for the broker and runs it against stand-ins for findmnt, setsid,
   # and the broker binary, with every path redirected into a temporary directory.

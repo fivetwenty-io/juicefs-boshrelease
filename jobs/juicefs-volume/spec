@@ -73,6 +73,9 @@ properties:
   juicefs.volume.background_jobs:
     description: Run the JuiceFS client background jobs on this mount. They expire trash, free delayed and leaked slices, finish deletes that other clients left pending, and clean up stale sessions. Keep it on for exactly one long-running mount, which is normally this one, and leave it off on the cell driver (juicefs.driver.background_jobs). Off passes --no-bgjob.
     default: true
+  juicefs.volume.backup_meta:
+    description: Seconds between automatic backups of the filesystem metadata to the object storage (juicefs mount --backup-meta). 0 turns the backups off. JuiceFS runs the backups only on a mount that also runs the background jobs (juicefs.volume.background_jobs), and it refuses any other value under 300. Must be 0 or an integer from 300 to 31536000.
+    default: 0
   juicefs.volume.mount_point:
     description: FUSE mountpoint on the VM.
     default: /var/vcap/data/juicefs-volume/mount

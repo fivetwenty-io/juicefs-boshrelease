@@ -654,7 +654,7 @@ var _ = Describe("Launching JuiceFS", func() {
 			Expect(launch("mount")).To(Succeed())
 			_, args, _, _ = runner.RunArgsForCall(1)
 			Expect(args).To(HaveExactElements(
-				"--no-agent", "mount", "--foreground", "--subdir", "", "--cache-dir", "/cache", "--cache-size", "1024", "--backup-meta", "0", "--no-usage-report",
+				"--no-agent", "mount", "--foreground", "--cache-dir", "/cache", "--cache-size", "1024", "--backup-meta", "0", "--no-usage-report",
 				"--no-bgjob", "postgres://identity:@database.internal:5432/juicefs", "/mount"))
 		})
 		It("leaves the flag out of other modes", func() {
@@ -827,6 +827,13 @@ var _ = Describe("Launching JuiceFS", func() {
 		_, args, _, _ := runner.RunArgsForCall(0)
 		Expect(args).To(ContainElements("--foreground", "--subdir", "/cf-volumes/instance", "--no-usage-report", "/mount"))
 	})
+	It("leaves the subdirectory flag out when none is configured", func() {
+		cfg.Volume.Subdir = ""
+		Expect(launch("mount")).To(Succeed())
+		_, args, _, _ := runner.RunArgsForCall(0)
+		Expect(args).NotTo(ContainElement("--subdir"))
+		Expect(args).NotTo(ContainElement(""))
+	})
 	It("maps every user to the configured account on mount", func() {
 		Expect(launch("mount")).To(Succeed())
 		_, args, _, _ := runner.RunArgsForCall(0)
@@ -836,7 +843,7 @@ var _ = Describe("Launching JuiceFS", func() {
 		Expect(launch("mount")).To(Succeed())
 		_, args, _, _ = runner.RunArgsForCall(1)
 		Expect(args).To(HaveExactElements(
-			"--no-agent", "mount", "--foreground", "--subdir", "", "--cache-dir", "/cache", "--cache-size", "1024", "--backup-meta", "0", "--no-usage-report",
+			"--no-agent", "mount", "--foreground", "--cache-dir", "/cache", "--cache-size", "1024", "--backup-meta", "0", "--no-usage-report",
 			"--all-squash", "2000:2000", "postgres://identity:@database.internal:5432/juicefs", "/mount"))
 	})
 	It("does not squash users when it formats a filesystem or sets a quota", func() {

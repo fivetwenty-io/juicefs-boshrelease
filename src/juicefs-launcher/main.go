@@ -631,7 +631,13 @@ func runWith(mode, configPath string, runner command.Runner, signals <-chan os.S
 		if err := validateMetricsAddress(cfg.Volume.MetricsAddress); err != nil {
 			return err
 		}
-		args := []string{"--no-agent", "mount", "--foreground", "--subdir", cfg.Volume.Subdir, "--cache-dir", cfg.Volume.CacheDir, "--cache-size", fmt.Sprint(cfg.Volume.CacheSizeMiB), "--backup-meta", strconv.Itoa(cfg.Volume.BackupMeta), "--no-usage-report"}
+		args := []string{"--no-agent", "mount", "--foreground"}
+		// An empty subdir mounts the whole volume, so the flag stays off the
+		// command line instead of passing an empty value.
+		if cfg.Volume.Subdir != "" {
+			args = append(args, "--subdir", cfg.Volume.Subdir)
+		}
+		args = append(args, "--cache-dir", cfg.Volume.CacheDir, "--cache-size", fmt.Sprint(cfg.Volume.CacheSizeMiB), "--backup-meta", strconv.Itoa(cfg.Volume.BackupMeta), "--no-usage-report")
 		if cfg.Volume.AllSquash != "" {
 			if err := validateSquash(cfg.Volume.AllSquash); err != nil {
 				return err

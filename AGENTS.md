@@ -85,8 +85,10 @@ in its supervised mount launcher on `spec.bootstrap` before mounting (`juicefs.v
 The launcher passes `juicefs.volume.trash_days`, `juicefs.volume.compression`, and
 the other volume settings to `format`, then runs `config --yes` with the storage, bucket,
 retention, and any configured quotas and bandwidth limits so an existing filesystem
-converges on them. Compression, block size, and hash prefix of an existing
+converges on them. Compression, block size, hash prefix, and encryption of an existing
 filesystem are never changed; the launcher logs when a property differs from it. Backend errors fail startup.
+The launcher passes the encryption passphrase only in `JFS_RSA_PASSPHRASE`, never on a
+command line, and the `juicefs_mount` link carries it to linked mounters and the driver.
 CF mounts leave initialization disabled. Initialization cannot use `post-start`,
 because BOSH requires the mount and broker to be healthy before running that hook.
 Only the broker's full-root `juicefs-volume` mount runs the JuiceFS background

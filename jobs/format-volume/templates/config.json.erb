@@ -22,6 +22,13 @@
   raise 'juicefs.volume.upload_limit_mbps must be a non-negative integer' unless upload_limit.nil? || (upload_limit.is_a?(Integer) && upload_limit >= 0)
   download_limit = p('juicefs.volume.download_limit_mbps', nil)
   raise 'juicefs.volume.download_limit_mbps must be a non-negative integer' unless download_limit.nil? || (download_limit.is_a?(Integer) && download_limit >= 0)
+  rsa_key = p('juicefs.encryption.rsa_key')
+  raise 'juicefs.encryption.rsa_key must be empty or a PEM private key' unless rsa_key.is_a?(String) && (rsa_key.empty? || rsa_key.match?(/-----BEGIN [A-Z ]*PRIVATE KEY-----/))
+  encrypt_algo = p('juicefs.encryption.algo')
+  raise 'juicefs.encryption.algo must be aes256gcm-rsa or chacha20-rsa' unless ['aes256gcm-rsa', 'chacha20-rsa'].include?(encrypt_algo)
+  passphrase = p('juicefs.encryption.passphrase')
+  raise 'juicefs.encryption.passphrase must be a string' unless passphrase.is_a?(String)
+  raise 'juicefs.encryption.passphrase is required for an encrypted juicefs.encryption.rsa_key' if passphrase.empty? && rsa_key.match?(/ENCRYPTED/)
   config = {
     postgres: {host: db.instances.first.address, port: db.p('databases.port').to_s, database: 'juicefs', user: role['name'], password: role['password']},
     blobstore: {hostname: blob.p('blobstore.hostname'), caFile: '/var/vcap/jobs/format-volume/config/webdav-ca.crt', port: blob.p('blobstore.port').to_s, user: user['username'], password: user['password']},
@@ -30,4 +37,8 @@
   config[:volume].merge!(blockSizeKiB: block_size, hashPrefix: hash_prefix)
   config[:volume].merge!({capacityGiB: capacity, inodes: inodes}.compact)
   config[:volume].merge!({uploadLimitMbps: upload_limit, downloadLimitMbps: download_limit}.compact)
+  encryption = {}
+  encryption.merge!(rsaKeyFile: '/var/vcap/jobs/format-volume/config/encryption-rsa-key.pem', algo: encrypt_algo) unless rsa_key.empty?
+  encryption[:passphrase] = passphrase unless passphrase.empty?
+  config[:encryption] = encryption unless encryption.empty?
 %><%= JSON.generate(config) %>

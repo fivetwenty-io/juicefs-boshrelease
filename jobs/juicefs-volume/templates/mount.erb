@@ -33,8 +33,8 @@ fi
 <% end %>
 # Monit can start the colocated proxy while we wait. The launcher creates a
 # missing volume and leaves an existing one alone, except that it brings the
-# trash retention and any configured quotas and limits to their properties. Both steps
-# are safe to repeat.
+# object store, trash retention, and any configured quotas and limits to their
+# properties. Both steps are safe to repeat.
 initialized=false
 for attempt in {1..60}; do
   if /var/vcap/packages/juicefs-launcher/bin/juicefs-launcher format \

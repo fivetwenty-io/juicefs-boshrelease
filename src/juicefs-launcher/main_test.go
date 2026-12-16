@@ -80,7 +80,7 @@ var _ = Describe("Launching JuiceFS", func() {
 			Expect(ch).To(Equal((<-chan os.Signal)(signals)))
 			executable, args, configEnv, ch := runner.RunArgsForCall(1)
 			Expect(executable).To(Equal("/var/vcap/packages/juicefs/bin/juicefs"))
-			Expect(args).To(Equal([]string{"--no-agent", "config", "--trash-days", "0", "--yes", metaURL}))
+			Expect(args).To(Equal([]string{"--no-agent", "config", "--storage", "wasb", "--bucket", cfg.Storage.Bucket, "--trash-days", "0", "--yes", metaURL}))
 			Expect(configEnv).To(Equal(env))
 			Expect(configEnv).To(ContainElement("META_PASSWORD=db-secret"))
 			Expect(ch).To(Equal((<-chan os.Signal)(signals)))
@@ -92,13 +92,16 @@ var _ = Describe("Launching JuiceFS", func() {
 			_, args, _, _ := runner.RunArgsForCall(0)
 			Expect(args).To(ContainElements("--trash-days", "7", "--compress", "zstd"))
 			_, args, _, _ = runner.RunArgsForCall(1)
-			Expect(args).To(Equal([]string{"--no-agent", "config", "--trash-days", "7", "--yes", metaURL}))
+			Expect(args).To(Equal([]string{"--no-agent", "config", "--storage", "wasb", "--bucket", cfg.Storage.Bucket, "--trash-days", "7", "--yes", metaURL}))
 		})
 		It("changes nothing about either setting when the configuration omits them", func() {
 			Expect(launch("format")).To(Succeed())
-			Expect(runner.RunCallCount()).To(Equal(1))
-			_, args, _, _ := runner.RunArgsForCall(0)
-			Expect(args).NotTo(ContainElements("--trash-days", "--compress"))
+			Expect(runner.RunCallCount()).To(Equal(2))
+			for call := 0; call < 2; call++ {
+				_, args, _, _ := runner.RunArgsForCall(call)
+				Expect(args).NotTo(ContainElement("--trash-days"))
+				Expect(args).NotTo(ContainElement("--compress"))
+			}
 		})
 		It("reads both settings from the rendered configuration", func() {
 			Expect(os.WriteFile(path, []byte(`{"metadata":{"type":"postgres","host":"database.internal","user":"identity","database":"juicefs"},"storage":{"type":"wasb","bucket":"https://container.blob.core.windows.net","access_key":"account"},"volume":{"name":"volume","trashDays":3,"compression":"none"}}`), 0600)).To(Succeed())
@@ -153,6 +156,37 @@ var _ = Describe("Launching JuiceFS", func() {
 			Expect(runner.RunCallCount()).To(Equal(1))
 		})
 	})
+	Describe("object store of an existing filesystem", func() {
+		const metaURL = "postgres://identity:@database.internal:5432/juicefs"
+		It("points the filesystem at the configured storage and bucket on every format run", func() {
+			cfg.Storage.Type = "s3"
+			cfg.Storage.Bucket = "https://objects.example.com/juicefs"
+			cfg.Storage.SecretKey = "object-secret"
+			Expect(launch("format")).To(Succeed())
+			Expect(runner.RunCallCount()).To(Equal(2))
+			_, args, env, _ := runner.RunArgsForCall(1)
+			Expect(args).To(Equal([]string{"--no-agent", "config", "--storage", "s3", "--bucket", "https://objects.example.com/juicefs", "--yes", metaURL}))
+			Expect(env).To(ContainElements("ACCESS_KEY=account", "SECRET_KEY=object-secret"))
+			Expect(strings.Join(args, " ")).NotTo(ContainSubstring("account"))
+			Expect(strings.Join(args, " ")).NotTo(ContainSubstring("object-secret"))
+		})
+		It("converges the legacy WebDAV endpoint", func() {
+			cfg.Storage.Type, cfg.Storage.Bucket = "", ""
+			cfg.Blobstore.Hostname, cfg.Blobstore.Port = "blob", "4443"
+			Expect(launch("format")).To(Succeed())
+			_, args, _, _ := runner.RunArgsForCall(1)
+			Expect(args).To(Equal([]string{"--no-agent", "config", "--storage", "webdav", "--bucket", "https://blob:4443/admin/", "--yes", metaURL}))
+		})
+		It("leaves the object store out of mounts, quotas, and operator commands", func() {
+			Expect(launch("mount")).To(Succeed())
+			Expect(launch("quota", "/cf-volumes/instance", "2", "100")).To(Succeed())
+			Expect(launch("admin", "config")).To(Succeed())
+			for call := 0; call < 3; call++ {
+				_, args, _, _ := runner.RunArgsForCall(call)
+				Expect(args).NotTo(ContainElement("--bucket"))
+			}
+		})
+	})
 	Describe("block size and hash prefix", func() {
 		const metaURL = "postgres://identity:@database.internal:5432/juicefs"
 		size := func(n int) *int { return &n }
@@ -162,13 +196,13 @@ var _ = Describe("Launching JuiceFS", func() {
 			cfg.Volume.HashPrefix = flag(true)
 			runner.OutputReturns([]byte(`{"BlockSize":1024,"HashPrefix":true}`), nil)
 			Expect(launch("format")).To(Succeed())
-			Expect(runner.RunCallCount()).To(Equal(1))
+			Expect(runner.RunCallCount()).To(Equal(2))
 			_, args, _, _ := runner.RunArgsForCall(0)
 			Expect(args).To(Equal([]string{"--no-agent", "format", "--no-update", "--storage", "wasb", "--bucket", cfg.Storage.Bucket, "--block-size", "1024", "--hash-prefix", metaURL, "volume"}))
 			Expect(launch("mount")).To(Succeed())
 			Expect(launch("quota", "/cf-volumes/instance", "2", "100")).To(Succeed())
 			Expect(launch("admin", "config")).To(Succeed())
-			for call := 1; call < 4; call++ {
+			for call := 1; call < 5; call++ {
 				_, args, _, _ := runner.RunArgsForCall(call)
 				Expect(args).NotTo(ContainElement("--block-size"))
 				Expect(args).NotTo(ContainElement("--hash-prefix"))
@@ -227,7 +261,7 @@ var _ = Describe("Launching JuiceFS", func() {
 			_, args, _, _ := runner.RunArgsForCall(0)
 			Expect(args).To(Equal([]string{"--no-agent", "format", "--no-update", "--storage", "wasb", "--bucket", cfg.Storage.Bucket, "--capacity", "100", "--inodes", "1000000", metaURL, "volume"}))
 			_, args, _, _ = runner.RunArgsForCall(1)
-			Expect(args).To(Equal([]string{"--no-agent", "config", "--capacity", "100", "--inodes", "1000000", "--yes", metaURL}))
+			Expect(args).To(Equal([]string{"--no-agent", "config", "--storage", "wasb", "--bucket", cfg.Storage.Bucket, "--capacity", "100", "--inodes", "1000000", "--yes", metaURL}))
 		})
 		It("removes a quota that is set to zero", func() {
 			cfg.Volume.TrashDays = new(int)
@@ -235,14 +269,15 @@ var _ = Describe("Launching JuiceFS", func() {
 			cfg.Volume.Inodes = quota(0)
 			Expect(launch("format")).To(Succeed())
 			_, args, _, _ := runner.RunArgsForCall(1)
-			Expect(args).To(Equal([]string{"--no-agent", "config", "--trash-days", "0", "--capacity", "0", "--inodes", "0", "--yes", metaURL}))
+			Expect(args).To(Equal([]string{"--no-agent", "config", "--storage", "wasb", "--bucket", cfg.Storage.Bucket, "--trash-days", "0", "--capacity", "0", "--inodes", "0", "--yes", metaURL}))
 		})
 		It("leaves the quotas of an existing filesystem alone when the configuration omits them", func() {
 			Expect(launch("format")).To(Succeed())
-			Expect(runner.RunCallCount()).To(Equal(1))
-			_, args, _, _ := runner.RunArgsForCall(0)
-			Expect(args).NotTo(ContainElement("--capacity"))
-			Expect(args).NotTo(ContainElement("--inodes"))
+			for call := 0; call < runner.RunCallCount(); call++ {
+				_, args, _, _ := runner.RunArgsForCall(call)
+				Expect(args).NotTo(ContainElement("--capacity"))
+				Expect(args).NotTo(ContainElement("--inodes"))
+			}
 		})
 		It("reads both quotas from the rendered configuration and leaves them out of mounts", func() {
 			Expect(os.WriteFile(path, []byte(`{"metadata":{"type":"postgres","host":"database.internal","user":"identity","database":"juicefs"},"storage":{"type":"wasb","bucket":"https://container.blob.core.windows.net","access_key":"account"},"volume":{"name":"volume","mountPoint":"/mount","capacityGiB":5,"inodes":7}}`), 0600)).To(Succeed())
@@ -281,11 +316,15 @@ var _ = Describe("Launching JuiceFS", func() {
 			Expect(args).NotTo(ContainElement("--upload-limit"))
 			Expect(args).NotTo(ContainElement("--download-limit"))
 			_, args, _, _ = runner.RunArgsForCall(1)
-			Expect(args).To(Equal([]string{"--no-agent", "config", "--upload-limit", "100", "--download-limit", "0", "--yes", metaURL}))
+			Expect(args).To(Equal([]string{"--no-agent", "config", "--storage", "wasb", "--bucket", cfg.Storage.Bucket, "--upload-limit", "100", "--download-limit", "0", "--yes", metaURL}))
 		})
 		It("leaves the limits of an existing filesystem alone when the configuration omits them", func() {
 			Expect(launch("format")).To(Succeed())
-			Expect(runner.RunCallCount()).To(Equal(1))
+			for call := 0; call < runner.RunCallCount(); call++ {
+				_, args, _, _ := runner.RunArgsForCall(call)
+				Expect(args).NotTo(ContainElement("--upload-limit"))
+				Expect(args).NotTo(ContainElement("--download-limit"))
+			}
 		})
 		It("reads both limits from the rendered configuration and leaves them out of mounts", func() {
 			Expect(os.WriteFile(path, []byte(`{"metadata":{"type":"postgres","host":"database.internal","user":"identity","database":"juicefs"},"storage":{"type":"wasb","bucket":"https://container.blob.core.windows.net","access_key":"account"},"volume":{"name":"volume","mountPoint":"/mount","uploadLimitMbps":8,"downloadLimitMbps":9}}`), 0600)).To(Succeed())
@@ -585,7 +624,7 @@ var _ = Describe("Launching JuiceFS", func() {
 		cfg.Storage.CACert = "pem"
 		cfg.Storage.CAFile = "/custom-ca"
 		Expect(launch("format")).To(Succeed())
-		_, _, env, _ = runner.RunArgsForCall(1)
+		_, _, env, _ = runner.RunArgsForCall(2)
 		Expect(env).To(ContainElement("SSL_CERT_FILE=/custom-ca"))
 	})
 	It("restricts credentials to the selected managed identity", func() {

@@ -1,6 +1,6 @@
 ---
 name: format-volume
-description: Initializes the JuiceFS metadata and WebDAV objects once; later runs change only the trash retention and the quotas and bandwidth limits that are set on an existing volume.
+description: Initializes the JuiceFS metadata and WebDAV objects once; later runs change only the bucket, the trash retention, and the quotas and bandwidth limits that are set on an existing volume.
 templates:
   run.erb: bin/run
   config.json.erb: config/config.json

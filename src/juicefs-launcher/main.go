@@ -122,12 +122,12 @@ func formatSettings(cfg config) error {
 // formatCommands returns the juicefs runs that initialize a filesystem.
 // format --no-update creates a missing filesystem with the configured
 // settings, and does nothing to an existing one. config then brings the
-// retention, quotas, and bandwidth limits to the configured values, and
-// prints "Nothing changed." when they already match. --yes answers the prompts
-// that JuiceFS shows when trash is turned off or a quota is below current
-// usage, because the launcher has no terminal.
-// --no-agent is a global option, so it precedes the command, and it keeps each
-// short run from taking a loopback port for a debug server.
+// object store, retention, quotas, and bandwidth limits to the configured
+// values, and prints "Nothing changed." when they already match. --yes
+// answers the prompts that JuiceFS shows when trash is turned off or a quota
+// is below current usage, because the launcher has no terminal. --no-agent is
+// a global option, so it precedes the command, and it keeps each short run
+// from taking a loopback port for a debug server.
 func formatCommands(cfg config, metaURL string) ([][]string, error) {
 	if err := formatSettings(cfg); err != nil {
 		return nil, err
@@ -145,7 +145,9 @@ func formatCommands(cfg config, metaURL string) ([][]string, error) {
 	if cfg.Volume.HashPrefix != nil && *cfg.Volume.HashPrefix {
 		format = append(format, "--hash-prefix")
 	}
-	var converge []string
+	// config tests a changed object store before it saves it, so a new
+	// endpoint for the same bucket reaches an existing filesystem.
+	converge := []string{"--storage", cfg.Storage.Type, "--bucket", cfg.Storage.Bucket}
 	if cfg.Volume.TrashDays != nil {
 		converge = append(converge, "--trash-days", strconv.Itoa(*cfg.Volume.TrashDays))
 	}
@@ -168,11 +170,8 @@ func formatCommands(cfg config, metaURL string) ([][]string, error) {
 		converge = append(converge, "--download-limit", strconv.FormatInt(*cfg.Volume.DownloadLimitMbps, 10))
 	}
 	commands := [][]string{append(format, metaURL, cfg.Volume.Name)}
-	if len(converge) > 0 {
-		update := append([]string{"--no-agent", "config"}, converge...)
-		commands = append(commands, append(update, "--yes", metaURL))
-	}
-	return commands, nil
+	update := append([]string{"--no-agent", "config"}, converge...)
+	return append(commands, append(update, "--yes", metaURL)), nil
 }
 
 // runSequence runs the commands in order and stops at the first failure. A stop

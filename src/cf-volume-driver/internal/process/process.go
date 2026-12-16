@@ -25,6 +25,9 @@ type Factory interface {
 type Mounts interface {
 	Mounted(string) (bool, error)
 	Unmount(string) error
+	// MountedUnder lists every mount point below the directory, once for
+	// each mount stacked on it.
+	MountedUnder(string) ([]string, error)
 }
 
 // Directories creates and removes the driver's mount directories. A dead FUSE

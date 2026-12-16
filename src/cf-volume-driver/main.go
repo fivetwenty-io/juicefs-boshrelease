@@ -11,6 +11,9 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -402,7 +405,27 @@ func (d *driver) currentBootID() string {
 // from one of those containers finds no reference and cannot stop the fresh
 // client. Plain-name counts are kept, because they absorb the Unmounts of the
 // containers that mounted before the restart.
+//
+// A mount under the mount root that no volume in the state file names is
+// detached too, along with its directory, so that a dead mount survives
+// neither a lost state entry nor a driver restart.
 func (d *driver) recoverMounts() error {
+	stale, err := d.mountSystem().MountedUnder(d.mountRoot)
+	if err != nil {
+		return err
+	}
+	// Deeper mounts go first, and a path listed twice has two mounts stacked
+	// on it, so each listing detaches one of them.
+	sort.Slice(stale, func(i, j int) bool { return len(stale[i]) > len(stale[j]) })
+	for _, path := range stale {
+		if err := d.mountSystem().Unmount(path); err != nil {
+			return fmt.Errorf("recover stale JuiceFS mount %s: %w", path, err)
+		}
+		if id := filepath.Base(path); filepath.Dir(path) == d.mountRoot && validID(id) && d.volumes[id] == nil {
+			log.Printf("volume driver: detached the mount of %s, which the state file does not list", id)
+			d.removeMountFiles(id)
+		}
+	}
 	for id, v := range d.volumes {
 		mounted, err := d.mountSystem().Mounted(filepath.Join(d.mountRoot, id))
 		if err != nil {
@@ -1103,6 +1126,20 @@ func (d *driver) processShutdownTimeout() time.Duration {
 
 func (hostMounts) Mounted(path string) (bool, error) { return isMounted(path) }
 func (hostMounts) Unmount(path string) error         { return syscall.Unmount(path, syscall.MNT_DETACH) }
+func (hostMounts) MountedUnder(root string) ([]string, error) {
+	points, err := mountPoints()
+	if err != nil {
+		return nil, err
+	}
+	prefix := strings.TrimSuffix(root, "/") + "/"
+	var under []string
+	for _, point := range points {
+		if point != prefix && strings.HasPrefix(point, prefix) {
+			under = append(under, point)
+		}
+	}
+	return under, nil
+}
 
 type hostDirectories struct{}
 
@@ -1152,17 +1189,50 @@ func (d *driver) waitMounted(mountpoint string, proc *mountProcess, timeout time
 }
 
 func isMounted(mountpoint string) (bool, error) {
-	contents, err := os.ReadFile("/proc/self/mountinfo")
+	points, err := mountPoints()
 	if err != nil {
 		return false, err
 	}
-	for _, line := range strings.Split(string(contents), "\n") {
+	return slices.Contains(points, mountpoint), nil
+}
+
+// mountPoints lists the mount point of every line of the mount table, once
+// for each mount.
+func mountPoints() ([]string, error) {
+	contents, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		return nil, err
+	}
+	return parseMountPoints(string(contents)), nil
+}
+
+// parseMountPoints reads the fifth field of each mountinfo line, where the
+// kernel writes a space, tab, newline, or backslash as a three-digit octal
+// escape.
+func parseMountPoints(mountinfo string) []string {
+	var points []string
+	for _, line := range strings.Split(mountinfo, "\n") {
 		fields := strings.Fields(line)
-		if len(fields) > 4 && fields[4] == mountpoint {
-			return true, nil
+		if len(fields) > 4 {
+			points = append(points, unescapeMountPath(fields[4]))
 		}
 	}
-	return false, nil
+	return points
+}
+
+func unescapeMountPath(field string) string {
+	var path strings.Builder
+	for i := 0; i < len(field); i++ {
+		if field[i] == '\\' && i+3 < len(field) {
+			if code, err := strconv.ParseUint(field[i+1:i+4], 8, 8); err == nil {
+				path.WriteByte(byte(code))
+				i += 3
+				continue
+			}
+		}
+		path.WriteByte(field[i])
+	}
+	return path.String()
 }
 
 func validID(id string) bool {

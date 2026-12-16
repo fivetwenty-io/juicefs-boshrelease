@@ -1,0 +1,101 @@
+---
+name: juicefs
+
+releases:
+- name: juicefs-ocfp
+  version: latest
+# bpm is pinned because "latest" picks whatever the director holds, and
+# bpm 1.4.31 cannot start any process on a noble (cgroup v2) stemcell.
+# ops/resolute.yml replaces this pin with 1.4.41.
+- name: bpm
+  version: 1.4.22
+  url: https://bosh.io/d/github.com/cloudfoundry/bpm-release?v=1.4.22
+  sha1: sha256:51f2eab4b59939db733beb8f7905e461a732cc29d85e54f151f576cd5bf0c414
+
+stemcells:
+- alias: default
+  os: ubuntu-noble
+  version: latest
+
+# One instance keeps a first deploy simple.  Scale out only after the first
+# deploy has finished, and read the note on background jobs in docs/ocfp.md
+# before you do.
+update:
+  canaries: 1
+  max_in_flight: 1
+  serial: true
+  canary_watch_time: 30000-300000
+  update_watch_time: 30000-300000
+
+# The metadata engine and the object store are external to this release.
+# Supply these variables in a vars file or from CredHub.
+#
+#   juicefs_metadata            hash with type (postgres or mysql), host,
+#                               port, database, user, and password
+#   juicefs_storage             hash with type (s3), bucket (the bucket URL),
+#                               access_key, secret_key, and ca_cert
+#   juicefs_gateway_root_user   S3 access key that the gateway accepts
+variables:
+- name: juicefs_gateway_root_password
+  type: password
+
+instance_groups:
+- name: juicefs
+  instances: 1
+  azs: [z1]
+  vm_type: juicefs
+  stemcell: default
+  networks:
+  - name: juicefs
+  jobs:
+  - name: bpm
+    release: bpm
+  # Upstream's job formats the volume, mounts it through FUSE, and provides
+  # the juicefs_mount link that the gateway, WebDAV, and smoke-tests jobs
+  # consume.  It owns the background jobs of the volume, so the gateway and
+  # WebDAV jobs leave theirs off.  The job does not consume its own link.
+  - name: juicefs-volume
+    release: juicefs-ocfp
+    provides:
+      juicefs_mount: {shared: true}
+    consumes:
+      juicefs_volume: nil
+    properties:
+      juicefs:
+        volume:
+          name: files
+          initialize: true
+          # Set both explicitly, so that an existing volume keeps the trash
+          # retention and compression it has.
+          trash_days: 1
+          compression: none
+          backup_meta: 3600
+          # The gateway takes 9567 and WebDAV takes 9568, so the mount needs
+          # its own port.
+          metrics_address: 127.0.0.1:9569
+        metadata: ((juicefs_metadata))
+        storage: ((juicefs_storage))
+  - name: juicefs-gateway
+    release: juicefs-ocfp
+    properties:
+      juicefs:
+        gateway:
+          root_user: ((juicefs_gateway_root_user))
+          root_password: ((juicefs_gateway_root_password))
+
+- name: smoke-tests
+  lifecycle: errand
+  instances: 1
+  azs: [z1]
+  vm_type: juicefs
+  stemcell: default
+  networks:
+  - name: juicefs
+  jobs:
+  - name: smoke-tests
+    release: juicefs-ocfp
+    properties:
+      smoke_tests:
+        gateway:
+          access_key: ((juicefs_gateway_root_user))
+          secret_key: ((juicefs_gateway_root_password))

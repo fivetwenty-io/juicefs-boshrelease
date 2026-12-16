@@ -1,0 +1,34 @@
+---
+# Sample for a different deployment.  It colocates upstream's juicefs-volume
+# job on an existing instance group of that deployment, and it consumes the
+# shared juicefs_mount link of the juicefs deployment, so the mount needs no
+# metadata or object store settings of its own.  The link also carries the
+# encryption passphrase of an encrypted volume.
+#
+# Apply it to the manifest of the other deployment, and name its instance
+# group in the paths below.  The volume must already exist, because the
+# juicefs deployment creates it.  The job does not initialize the volume, and
+# it leaves the background jobs off, because the juicefs deployment owns
+# them.  The mount needs /dev/fuse on that VM, and the job fails pre-start
+# when the device is missing.
+#
+# The release name and the deployment name of the link match
+# manifests/ocfp/juicefs.yml.
+- type: replace
+  path: /releases/-
+  value:
+    name: juicefs-ocfp
+    version: latest
+
+- type: replace
+  path: /instance_groups/name=app/jobs/-
+  value:
+    name: juicefs-volume
+    release: juicefs-ocfp
+    consumes:
+      juicefs_volume: {from: juicefs_mount, deployment: juicefs}
+    properties:
+      juicefs:
+        volume:
+          background_jobs: false
+          mount_point: /var/vcap/data/juicefs-volume/mount

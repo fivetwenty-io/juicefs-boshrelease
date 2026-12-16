@@ -1,0 +1,12 @@
+---
+# bosh-lite evaluation deployment.  It uses the default network and puts the
+# whole deployment on the first availability zone.
+- type: replace
+  path: /instance_groups/name=juicefs/networks
+  value:
+  - name: default
+
+- type: replace
+  path: /instance_groups/name=smoke-tests/networks
+  value:
+  - name: default

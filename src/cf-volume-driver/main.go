@@ -59,16 +59,19 @@ var errShuttingDown = errors.New("driver shutting down")
 // volume, along with its state and mount files, once it is idle. A volume is
 // idle when it has no reference, no client, no start or stop in progress, and
 // no Create still waiting for its Mount. creating and legacyCreating track
-// those Creates in memory, so that a Mount that follows its Create by a few
-// milliseconds still finds the volume even when another container's Unmount
-// ran in between.
+// those Creates in memory, with the time each arrived, so that a Mount that
+// follows its Create by a few milliseconds still finds the volume even when
+// another container's Unmount ran in between. A Create whose Mount never
+// arrives, because the rep crashed between the two, expires after createLife,
+// and a Mount that arrives later still succeeds, because it creates the volume
+// itself.
 type volume struct {
 	Subdir         string
 	Mountpoint     string
 	containers     map[string]struct{}
 	legacyRefs     int
-	creating       map[string]struct{}
-	legacyCreating int
+	creating       map[string]time.Time
+	legacyCreating []time.Time
 	proc           *mountProcess
 	busy           chan struct{}
 }
@@ -102,7 +105,19 @@ type driver struct {
 	dirs            process.Directories
 	shutdownTimeout time.Duration
 	bootID          func() string
+	clock           func() time.Time
 }
+
+const (
+	// createLife bounds how long a Create keeps a volume that its Mount has
+	// not reached. Volman sends the Mount a few milliseconds after the
+	// Create, and a Mount that waits for a client to start or stop holds no
+	// lock, so the bound only needs to outlast those waits.
+	createLife = 10 * time.Minute
+	// maintenanceInterval is how often the driver expires Creates and forgets
+	// the volumes they kept.
+	maintenanceInterval = 10 * time.Minute
+)
 
 type createRequest struct {
 	Name string         `json:"Name"`
@@ -169,6 +184,7 @@ func main() {
 	if err := d.recoverMounts(); err != nil {
 		log.Fatal("recover mounts:", err)
 	}
+	go d.maintainUntilStopped(maintenanceInterval)
 	mux := d.routes()
 
 	server := &http.Server{Addr: driverAddr(), Handler: mux, ReadHeaderTimeout: 5 * time.Second}
@@ -397,6 +413,39 @@ func (d *driver) loadReferences() error {
 	return nil
 }
 
+func (d *driver) now() time.Time {
+	if d.clock != nil {
+		return d.clock()
+	}
+	return time.Now()
+}
+
+// maintain expires the Creates whose Mounts never arrived and forgets the
+// volumes that nothing needs any more.
+func (d *driver) maintain() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	cutoff := d.now().Add(-createLife)
+	for id, v := range d.volumes {
+		v.expireCreates(cutoff)
+		d.forgetIfIdle(id, v)
+	}
+}
+
+// maintainUntilStopped runs maintain on a slow timer until shutdown begins.
+func (d *driver) maintainUntilStopped(interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-d.stop:
+			return
+		case <-ticker.C:
+			d.maintain()
+		}
+	}
+}
+
 func (d *driver) currentBootID() string {
 	if d.bootID != nil {
 		return d.bootID()
@@ -449,7 +498,7 @@ func (d *driver) recoverMounts() error {
 				return fmt.Errorf("recover stale JuiceFS mount %s: %w", id, err)
 			}
 		}
-		v.proc, v.Mountpoint, v.containers, v.creating, v.legacyCreating = nil, "", nil, nil, 0
+		v.proc, v.Mountpoint, v.containers, v.creating, v.legacyCreating = nil, "", nil, nil, nil
 	}
 	d.forgetIdleVolumes()
 	return d.save()
@@ -604,7 +653,7 @@ func (d *driver) handleCreate(w http.ResponseWriter, r *http.Request) {
 		write(w, errorResponse{Err: err.Error()})
 		return
 	}
-	d.volumes[ref.id].expectMount(ref)
+	d.volumes[ref.id].expectMount(ref, d.now())
 	write(w, errorResponse{})
 }
 
@@ -1043,33 +1092,47 @@ func (v *volume) references() int { return len(v.containers) + v.legacyRefs }
 
 // idle reports whether nothing needs the volume. The caller holds d.mu.
 func (v *volume) idle() bool {
-	return v.busy == nil && v.proc == nil && v.references() == 0 && len(v.creating) == 0 && v.legacyCreating == 0
+	return v.busy == nil && v.proc == nil && v.references() == 0 && len(v.creating) == 0 && len(v.legacyCreating) == 0
 }
 
 // expectMount records a Create whose Mount has not arrived yet.
-func (v *volume) expectMount(ref volumeRef) {
+func (v *volume) expectMount(ref volumeRef, now time.Time) {
 	if ref.container == "" {
-		v.legacyCreating++
+		v.legacyCreating = append(v.legacyCreating, now)
 		return
 	}
 	if v.creating == nil {
-		v.creating = map[string]struct{}{}
+		v.creating = map[string]time.Time{}
 	}
-	v.creating[ref.container] = struct{}{}
+	v.creating[ref.container] = now
 }
 
-// mountArrived settles the Create that the request's Mount follows.
+// mountArrived settles the Create that the request's Mount follows. Plain
+// names cannot be told apart, so a Mount settles the oldest plain Create.
 func (v *volume) mountArrived(ref volumeRef) {
 	if ref.container == "" {
-		v.legacyCreating = max(0, v.legacyCreating-1)
+		if len(v.legacyCreating) > 0 {
+			v.legacyCreating = v.legacyCreating[1:]
+		}
 		return
 	}
 	delete(v.creating, ref.container)
 }
 
+// expireCreates drops the Creates that arrived before the cutoff.
+func (v *volume) expireCreates(cutoff time.Time) {
+	for container, created := range v.creating {
+		if created.Before(cutoff) {
+			delete(v.creating, container)
+		}
+	}
+	v.legacyCreating = slices.DeleteFunc(v.legacyCreating, func(created time.Time) bool { return created.Before(cutoff) })
+}
+
 // mountAbandoned settles a Create that a container will not follow with a
 // Mount, because it sent an Unmount instead. Plain names cannot be told apart,
-// so their Creates settle only when a Mount arrives or the driver restarts.
+// so their Creates settle only when a Mount arrives, when they expire, or when
+// the driver restarts.
 func (v *volume) mountAbandoned(ref volumeRef) {
 	if ref.container != "" {
 		delete(v.creating, ref.container)

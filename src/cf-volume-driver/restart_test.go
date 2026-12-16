@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/cloudfoundry/juicefs-release/src/cf-volume-driver/fakes"
 	"github.com/cloudfoundry/juicefs-release/src/cf-volume-driver/internal/process"
@@ -377,6 +378,63 @@ var _ = Describe("Driver restart", func() {
 			Expect(callHandler(d.handleCreate, createRequest{Name: nameA, Opts: map[string]any{"subdir": testSubdir}})["Err"]).To(BeEmpty())
 			Expect(d.volumes).To(HaveKey(testVolumeID))
 			unmount(d, nameA)
+			Expect(d.volumes).To(BeEmpty())
+		})
+
+		DescribeTable("forgets a volume whose Create was never followed by its Mount once the Create expires",
+			func(name string) {
+				now := time.Now()
+				d := start()
+				d.clock = func() time.Time { return now }
+				Expect(callHandler(d.handleCreate, createRequest{Name: name, Opts: map[string]any{"subdir": testSubdir}})["Err"]).To(BeEmpty())
+
+				now = now.Add(createLife - time.Second)
+				d.maintain()
+				Expect(d.volumes).To(HaveKey(testVolumeID))
+
+				now = now.Add(2 * time.Second)
+				d.maintain()
+				Expect(d.volumes).To(BeEmpty())
+				Expect(persisted()).To(BeEmpty())
+
+				mount(d, name)
+				Expect(d.volumes[testVolumeID].references()).To(Equal(1))
+			},
+			Entry("with a per-container name", nameA),
+			Entry("with a plain name", testVolumeID),
+		)
+
+		It("expires Creates on a timer until shutdown begins", func() {
+			d := start()
+			Expect(callHandler(d.handleCreate, createRequest{Name: nameA, Opts: map[string]any{"subdir": testSubdir}})["Err"]).To(BeEmpty())
+			d.mu.Lock()
+			d.clock = func() time.Time { return time.Now().Add(createLife + time.Minute) }
+			d.mu.Unlock()
+			stopped := make(chan struct{})
+			go func() { d.maintainUntilStopped(time.Millisecond); close(stopped) }()
+			Eventually(func() int {
+				d.mu.Lock()
+				defer d.mu.Unlock()
+				return len(d.volumes)
+			}).Should(BeZero())
+			close(d.stop)
+			Eventually(stopped).Should(BeClosed())
+		})
+
+		It("settles the oldest plain-name Create when its Mount arrives", func() {
+			now := time.Now()
+			d := start()
+			d.clock = func() time.Time { return now }
+			Expect(callHandler(d.handleCreate, createRequest{Name: testVolumeID, Opts: map[string]any{"subdir": testSubdir}})["Err"]).To(BeEmpty())
+			now = now.Add(createLife / 2)
+			mount(d, testVolumeID)
+			unmount(d, testVolumeID)
+			Expect(d.volumes).To(HaveKey(testVolumeID))
+			now = now.Add(createLife/2 + time.Second)
+			d.maintain()
+			Expect(d.volumes).To(HaveKey(testVolumeID))
+			now = now.Add(createLife / 2)
+			d.maintain()
 			Expect(d.volumes).To(BeEmpty())
 		})
 

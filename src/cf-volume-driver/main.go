@@ -625,8 +625,18 @@ func (d *driver) handleMount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if v == nil {
-		write(w, mountResponse{Err: "volume must be created before it is mounted"})
-		return
+		// Volman sends a Create with the same options just before every
+		// Mount, and a volume id allows only one subdirectory, so a Mount
+		// whose Create was lost, for example to a driver restart between the
+		// two, creates the volume itself.
+		v = &volume{Subdir: instanceSubdir(ref.id)}
+		d.volumes[ref.id] = v
+		if err := d.save(); err != nil {
+			delete(d.volumes, ref.id)
+			write(w, mountResponse{Err: err.Error()})
+			return
+		}
+		log.Printf("volume driver: volume %s had no Create before its Mount, so the Mount created it", ref.id)
 	}
 	v.mountArrived(ref)
 	if v.proc != nil && v.proc.hasExited() {
@@ -1341,8 +1351,12 @@ func validContainer(container string) bool {
 	return true
 }
 
+// instanceSubdir is the JuiceFS directory of the service instance whose id
+// is the volume id, and the only subdirectory that volume may mount.
+func instanceSubdir(id string) string { return "/cf-volumes/" + id }
+
 func validSubdir(subdir, id string) bool {
-	return subdir == "/cf-volumes/"+id
+	return subdir == instanceSubdir(id)
 }
 
 func write(w http.ResponseWriter, value any) {

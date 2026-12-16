@@ -128,8 +128,17 @@ var _ = Describe("Volume lifecycle", func() {
 		Expect(d.volumes).To(HaveKey(testVolumeID))
 		Eventually(func() bool { return len(exited) == 0 }).Should(BeTrue())
 	})
-	It("rejects a mount of a volume that was never created", func() {
-		Expect(call(d.handleMount, nameRequest{Name: testVolumeID})["Err"]).To(ContainSubstring("created"))
+	It("creates the volume for a Mount whose Create was lost, with the only subdirectory its id allows", func() {
+		mounts.MountedReturns(true, nil)
+		Expect(call(d.handleMount, nameRequest{Name: testVolumeID})["Err"]).To(BeEmpty())
+		Expect(d.volumes[testVolumeID].Subdir).To(Equal(testSubdir))
+		_, args := factory.NewArgsForCall(0)
+		contents, err := os.ReadFile(args[1])
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(contents)).To(ContainSubstring(testSubdir))
+		d.volumes = map[string]*volume{}
+		Expect(d.load()).To(Succeed())
+		Expect(d.volumes).To(HaveKey(testVolumeID))
 	})
 	It("starts a client for references restored without one", func() {
 		create()

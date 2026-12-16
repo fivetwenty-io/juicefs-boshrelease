@@ -176,6 +176,18 @@ var _ = Describe("Driver restart", func() {
 		Expect(clients.client(1).SignalCallCount()).To(Equal(1))
 	})
 
+	It("mounts a volume that was created before a driver restart", func() {
+		before := start()
+		Expect(callHandler(before.handleCreate, createRequest{Name: uniqueName(testVolumeID, containerA), Opts: map[string]any{"subdir": testSubdir}})["Err"]).To(BeEmpty())
+		before.unmountAll()
+
+		after := start()
+		response := callHandler(after.handleMount, nameRequest{Name: uniqueName(testVolumeID, containerA)})
+		Expect(response["Err"]).To(BeEmpty())
+		Expect(response["Mountpoint"]).To(Equal(filepath.Join(root, "mounts", testVolumeID)))
+		Expect(after.volumes[testVolumeID].references()).To(Equal(1))
+	})
+
 	It("keeps the state file readable by a driver that predates the references file", func() {
 		d := start()
 		mount(d, testVolumeID)

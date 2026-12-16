@@ -95,7 +95,7 @@ Only the broker's full-root `juicefs-volume` mount runs the JuiceFS background
 jobs (`juicefs.volume.background_jobs`); cell driver mounts pass `--no-bgjob`
 unless `juicefs.driver.background_jobs` is set. See `docs/space-reclamation.md`
 for how deleted data frees object-store space.
-The launcher's `admin` mode runs `status`, `config`, and `gc` for operators against the
+The launcher's `admin` mode runs `status`, `config`, `gc`, and `dump` for operators against the
 rendered mount configuration, caps gc at 10 threads, and refuses every other command
 except `rotate-keys`, which applies the configured object store keys to an existing
 filesystem; see `docs/object-store-key-rotation.md`. It is the only launcher action

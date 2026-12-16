@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"math"
@@ -11,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -374,11 +376,12 @@ func rotateKeysCommand(cfg config, metaURL string) []string {
 
 // adminCommand builds an operator command against the configured filesystem.
 // It allows the read-only status and config views, gc with a bounded thread
-// count, and rotate-keys, which applies the configured object store keys, so
+// count, dump, which writes the metadata to a file without the secret keys
+// because it never passes --keep-secret-key, and rotate-keys, which applies the configured object store keys, so
 // operators need not assemble the metadata URL and secrets themselves.
 func adminCommand(extra []string, cfg config, metaURL string) ([]string, error) {
 	if len(extra) == 0 {
-		return nil, fmt.Errorf("admin requires status, config, gc or rotate-keys")
+		return nil, fmt.Errorf("admin requires status, config, gc, dump or rotate-keys")
 	}
 	sub, flags := extra[0], extra[1:]
 	args := []string{sub}
@@ -388,6 +391,14 @@ func adminCommand(extra []string, cfg config, metaURL string) ([]string, error) 
 			return nil, fmt.Errorf("admin rotate-keys takes no arguments; it applies the object store keys from the job configuration")
 		}
 		return rotateKeysCommand(cfg, metaURL), nil
+	case "dump":
+		if len(flags) != 1 || flags[0] == "" || flags[0] == "-" {
+			return nil, fmt.Errorf("admin dump requires one output file path, and it never writes to standard output")
+		}
+		if !filepath.IsAbs(flags[0]) {
+			return nil, fmt.Errorf("admin dump output %q must be an absolute path", flags[0])
+		}
+		return []string{"--no-agent", "dump", metaURL, flags[0]}, nil
 	case "status":
 		for _, flag := range flags {
 			if flag != "--more" && flag != "-m" {
@@ -427,9 +438,39 @@ func adminCommand(extra []string, cfg config, metaURL string) ([]string, error) 
 		}
 		args = append(args, "--threads", strconv.Itoa(threads))
 	default:
-		return nil, fmt.Errorf("admin requires status, config, gc or rotate-keys, not %q", sub)
+		return nil, fmt.Errorf("admin requires status, config, gc, dump or rotate-keys, not %q", sub)
 	}
 	return append(args, metaURL), nil
+}
+
+// prepareDumpOutput creates the dump file and the temporary file that juicefs
+// dump writes before it renames it into place, both private to the owner,
+// because juicefs creates its own files with the default permissions. It
+// refuses to replace a file that already exists. The returned function
+// removes both files after a failed dump.
+func prepareDumpOutput(path string) (func(), error) {
+	out, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return nil, fmt.Errorf("admin dump output %q already exists; choose a new path", path)
+		}
+		return nil, err
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(path)
+		return nil, err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, nil, 0o600); err != nil {
+		_ = os.Remove(path)
+		return nil, err
+	}
+	if err := os.Chmod(tmp, 0o600); err != nil {
+		_ = os.Remove(path)
+		_ = os.Remove(tmp)
+		return nil, err
+	}
+	return func() { _ = os.Remove(path); _ = os.Remove(tmp) }, nil
 }
 
 func metadataURL(cfg config) (string, error) {
@@ -527,7 +568,7 @@ func checkFuse() error {
 	return fuse.Close()
 }
 
-func runWith(mode, configPath string, runner command.Runner, signals <-chan os.Signal, deviceCheck func() error, extra ...string) error {
+func runWith(mode, configPath string, runner command.Runner, signals <-chan os.Signal, deviceCheck func() error, extra ...string) (runErr error) {
 	contents, err := os.ReadFile(configPath)
 	if err != nil {
 		return err
@@ -592,6 +633,17 @@ func runWith(mode, configPath string, runner command.Runner, signals <-chan os.S
 			return err
 		}
 		commands = [][]string{args}
+		if extra[0] == "dump" {
+			cleanup, err := prepareDumpOutput(extra[1])
+			if err != nil {
+				return err
+			}
+			defer func() {
+				if runErr != nil {
+					cleanup()
+				}
+			}()
+		}
 	default:
 		return fmt.Errorf("unknown mode %q", mode)
 	}
@@ -632,7 +684,7 @@ func runWith(mode, configPath string, runner command.Runner, signals <-chan os.S
 
 func main() {
 	if len(os.Args) < 3 || (os.Args[1] != "format" && os.Args[1] != "mount" && os.Args[1] != "quota" && os.Args[1] != "admin") {
-		fmt.Fprintln(os.Stderr, "usage: juicefs-launcher format|mount|quota|admin CONFIG.json [PATH CAPACITY INODES | status|config|gc|rotate-keys ...]")
+		fmt.Fprintln(os.Stderr, "usage: juicefs-launcher format|mount|quota|admin CONFIG.json [PATH CAPACITY INODES | status|config|gc|dump|rotate-keys ...]")
 		os.Exit(2)
 	}
 	if err := run(os.Args[1], os.Args[2], os.Args[3:]...); err != nil {

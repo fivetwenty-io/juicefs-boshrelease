@@ -52,8 +52,8 @@ The backend group updates first, using BOSH's default serial instance-group
 updates. The mount initializes missing filesystem metadata in its supervised launcher, only
 on `spec.bootstrap` when `juicefs.volume.initialize` is enabled.
 `juicefs format --no-update` leaves existing filesystems unchanged, and
-`juicefs config` then brings only their trash retention and any configured
-quotas and bandwidth limits to the job properties. Backend errors fail startup.
+`juicefs config` then brings only their object store, trash retention, and any
+configured quotas and bandwidth limits to the job properties. Backend errors fail startup.
 
 The default CF runtime-config adds the volume driver to upstream cf-deployment's
 `diego-cell` group; an instant-bosh compatibility variant targets its consolidated
@@ -342,8 +342,12 @@ validation ops file. Provision
 the external database, object bucket, and access credentials before initializing
 a new filesystem. External backend ops can be applied directly to the base
 manifest without deploying singleton backend jobs. Changing properties is not a
-data migration: `format --no-update` does
-not rewrite an existing filesystem's storage settings or copy metadata/objects.
+data migration. On every start, the mount that initializes the filesystem runs
+`juicefs config --storage --bucket`, which tests the configured object store and
+then points the existing filesystem at it, so a new endpoint for the same bucket
+reaches every client. It never copies metadata or objects, so change the bucket
+only to reach the same objects by another address. The object store keys of an
+existing filesystem stay as they are.
 
 The linked PostgreSQL/WebDAV configuration is validated on the live POC;
 MySQL/S3/Azure Blob support has configuration tests but has not been integration-tested.

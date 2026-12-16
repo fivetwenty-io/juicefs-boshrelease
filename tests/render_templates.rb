@@ -815,6 +815,21 @@ class VolumeDriverTemplatesTest < Minitest::Test
       assert_raises(RuntimeError, "listen_port #{port.inspect}") { driver_ctl('juicefs.driver.listen_port' => port) }
     end
   end
+
+  def test_driver_keeps_unused_caches_for_a_week_by_default
+    assert_includes driver_ctl, 'export JUICEFS_DRIVER_CACHE_RETENTION_HOURS="168"'
+  end
+
+  def test_driver_passes_the_configured_cache_retention
+    assert_includes driver_ctl('juicefs.driver.cache_retention_hours' => 24), 'export JUICEFS_DRIVER_CACHE_RETENTION_HOURS="24"'
+    assert_includes driver_ctl('juicefs.driver.cache_retention_hours' => 87600), 'export JUICEFS_DRIVER_CACHE_RETENTION_HOURS="87600"'
+  end
+
+  def test_driver_rejects_a_cache_retention_that_is_not_a_whole_number_of_hours
+    [0, -1, 87601, 1.5, '24', true, '24"; id; "'].each do |hours|
+      assert_raises(RuntimeError, "cache_retention_hours #{hours.inspect}") { driver_ctl('juicefs.driver.cache_retention_hours' => hours) }
+    end
+  end
 end
 
 class BrokerStartTimeoutTest < Minitest::Test

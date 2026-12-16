@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
@@ -106,6 +107,7 @@ type driver struct {
 	shutdownTimeout time.Duration
 	bootID          func() string
 	clock           func() time.Time
+	cacheRetention  time.Duration
 	// unsaved is set while the state on disk lags the state in memory,
 	// because the last save failed.
 	unsaved bool
@@ -117,9 +119,16 @@ const (
 	// Create, and a Mount that waits for a client to start or stop holds no
 	// lock, so the bound only needs to outlast those waits.
 	createLife = 10 * time.Minute
-	// maintenanceInterval is how often the driver expires Creates and forgets
-	// the volumes they kept.
+	// maintenanceInterval is how often the driver expires Creates, forgets
+	// the volumes they kept, and removes caches that have gone unused.
 	maintenanceInterval = 10 * time.Minute
+	// defaultCacheRetention is how long the cache of a forgotten volume stays
+	// on the cell when the job does not set a retention.
+	defaultCacheRetention = 168 * time.Hour
+	// maxCacheRetentionHours keeps the retention well inside a time.Duration.
+	maxCacheRetentionHours = 87600
+	// cacheRemovalPrefix names a cache directory that is being removed.
+	cacheRemovalPrefix = ".removing-"
 )
 
 type createRequest struct {
@@ -176,6 +185,9 @@ func main() {
 	}
 	d, err := configuredDriver(baseConfigPath, "/var/vcap/data/juicefs-volume-driver/state.json")
 	if err != nil {
+		log.Fatal(err)
+	}
+	if d.cacheRetention, err = cacheRetentionFromEnv(); err != nil {
 		log.Fatal(err)
 	}
 	if err := d.load(); err != nil {
@@ -424,10 +436,12 @@ func (d *driver) now() time.Time {
 }
 
 // maintain expires the Creates whose Mounts never arrived, forgets the
-// volumes that nothing needs any more, and retries a save that failed.
+// volumes that nothing needs any more, retries a save that failed, and
+// removes the caches of volumes that have gone unused for the retention
+// period. The removal itself runs after d.mu is released, because a large
+// cache takes a while to delete.
 func (d *driver) maintain() {
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	cutoff := d.now().Add(-createLife)
 	for id, v := range d.volumes {
 		v.expireCreates(cutoff)
@@ -438,10 +452,124 @@ func (d *driver) maintain() {
 			log.Printf("volume driver: save state: %v", err)
 		}
 	}
+	doomed := d.retireUnusedCaches()
+	d.mu.Unlock()
+	for _, dir := range doomed {
+		if err := os.RemoveAll(dir); err != nil {
+			log.Printf("volume driver: remove cache %s: %v", dir, err)
+		}
+	}
 }
 
-// maintainUntilStopped runs maintain on a slow timer until shutdown begins.
+// retireUnusedCaches renames each cache that no longer belongs to a volume
+// and has gone unused for the retention period, and returns the renamed
+// directories, along with any that an earlier removal left behind. The
+// caller holds d.mu, so no Mount can start a client on a cache while it is
+// renamed, and a later client for the same volume makes a fresh one. The
+// time a cache was last used is the modification time of its directory,
+// which the driver sets when a client starts and when it forgets the volume.
+func (d *driver) retireUnusedCaches() []string {
+	entries, err := os.ReadDir(d.cacheRoot)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			log.Printf("volume driver: read cache root: %v", err)
+		}
+		return nil
+	}
+	cutoff := d.now().Add(-d.cacheLife())
+	var doomed []string
+	for _, entry := range entries {
+		name, dir := entry.Name(), filepath.Join(d.cacheRoot, entry.Name())
+		if strings.HasPrefix(name, cacheRemovalPrefix) {
+			doomed = append(doomed, dir)
+			continue
+		}
+		if !entry.IsDir() || !validID(name) || d.volumes[name] != nil {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || !info.ModTime().Before(cutoff) {
+			continue
+		}
+		if hasStagedWrites(dir) {
+			log.Printf("volume driver: keeping the cache of volume %s, unused since %s, because it holds writes staged for the object store", name, info.ModTime().UTC().Format(time.RFC3339))
+			continue
+		}
+		retired := filepath.Join(d.cacheRoot, fmt.Sprintf("%s%s-%d", cacheRemovalPrefix, name, d.now().UnixNano()))
+		if err := os.Rename(dir, retired); err != nil {
+			log.Printf("volume driver: retire the cache of volume %s: %v", name, err)
+			continue
+		}
+		log.Printf("volume driver: removing the cache of volume %s, unused since %s", name, info.ModTime().UTC().Format(time.RFC3339))
+		doomed = append(doomed, retired)
+	}
+	return doomed
+}
+
+// hasStagedWrites reports whether the cache holds a block that a JuiceFS
+// client with writeback has not yet uploaded. JuiceFS keeps them under
+// rawstaging in the directory it names after the filesystem's UUID. A cache
+// that cannot be read counts as holding them, so it is kept.
+func hasStagedWrites(cache string) bool {
+	filesystems, err := os.ReadDir(cache)
+	if err != nil {
+		return true
+	}
+	for _, filesystem := range filesystems {
+		staged := false
+		err := filepath.WalkDir(filepath.Join(cache, filesystem.Name(), "rawstaging"), func(_ string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					return nil
+				}
+				return err
+			}
+			if !entry.IsDir() {
+				staged = true
+				return fs.SkipAll
+			}
+			return nil
+		})
+		if staged || err != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// touchCache records that the volume's cache was just used.
+func (d *driver) touchCache(id string) {
+	now := d.now()
+	if err := os.Chtimes(filepath.Join(d.cacheRoot, id), now, now); err != nil && !errors.Is(err, os.ErrNotExist) {
+		log.Printf("volume driver: mark the cache of volume %s as used: %v", id, err)
+	}
+}
+
+func (d *driver) cacheLife() time.Duration {
+	if d.cacheRetention > 0 {
+		return d.cacheRetention
+	}
+	return defaultCacheRetention
+}
+
+// cacheRetentionFromEnv reads the cache retention in whole hours, which the
+// job's ctl script sets from juicefs.driver.cache_retention_hours.
+func cacheRetentionFromEnv() (time.Duration, error) {
+	value := os.Getenv("JUICEFS_DRIVER_CACHE_RETENTION_HOURS")
+	if value == "" {
+		return defaultCacheRetention, nil
+	}
+	hours, err := strconv.Atoi(value)
+	if err != nil || hours < 1 || hours > maxCacheRetentionHours {
+		return 0, fmt.Errorf("JUICEFS_DRIVER_CACHE_RETENTION_HOURS must be a whole number of hours from 1 to %d, not %q", maxCacheRetentionHours, value)
+	}
+	return time.Duration(hours) * time.Hour, nil
+}
+
+// maintainUntilStopped runs maintain once at startup and then on a slow timer
+// until shutdown begins.
 func (d *driver) maintainUntilStopped(interval time.Duration) {
+	d.maintain()
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -541,8 +669,10 @@ func (d *driver) mountpointFree(id string) bool {
 // configuration. The directory goes with os.Remove, which refuses a directory
 // that is not empty or is still a mountpoint, so a live or stale mount is
 // never traversed. The cache directory stays, because a later client for the
-// same volume reuses it.
+// same volume reuses it, and it is marked as used now, so that maintain
+// removes it only once the retention period has passed.
 func (d *driver) removeMountFiles(id string) {
+	d.touchCache(id)
 	for _, path := range []string{filepath.Join(d.mountRoot, id), filepath.Join(d.mountRoot, id+".json")} {
 		if err := d.directories().Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			log.Printf("volume driver: remove %s: %v", path, err)
@@ -819,6 +949,7 @@ func (d *driver) launch(id, subdir string) (*mountProcess, string, error) {
 	if err := dirs.MkdirAll(cache, 0700); err != nil {
 		return nil, "", err
 	}
+	d.touchCache(id)
 	if err := d.writeMountConfig(id, subdir, mountpoint, cache); err != nil {
 		return nil, "", err
 	}

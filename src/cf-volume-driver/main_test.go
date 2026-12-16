@@ -283,6 +283,32 @@ var _ = Describe("Volume lifecycle", func() {
 		Expect(child.KillCallCount()).To(Equal(1))
 		Expect(d.volumes).To(BeEmpty())
 	})
+	It("logs while it waits for a killed client to exit, and starts no new client until it does", func() {
+		logs := &bytes.Buffer{}
+		var logsMu sync.Mutex
+		log.SetOutput(lockedWriter{w: logs, mu: &logsMu})
+		DeferCleanup(func() { log.SetOutput(os.Stderr) })
+		logged := func() string { logsMu.Lock(); defer logsMu.Unlock(); return logs.String() }
+		create()
+		mounts.MountedReturns(true, nil)
+		Expect(call(d.handleMount, nameRequest{Name: testVolumeID})["Err"]).To(BeEmpty())
+		d.mu.Lock()
+		d.shutdownTimeout, d.reapLogInterval = time.Nanosecond, 10*time.Millisecond
+		d.mu.Unlock()
+		child.SignalStub = nil
+		unmounted := make(chan map[string]any, 1)
+		go func() { defer GinkgoRecover(); unmounted <- call(d.handleUnmount, nameRequest{Name: testVolumeID}) }()
+		Eventually(logged).Should(MatchRegexp(`JuiceFS client at \S+ has not exited \S+ after it was killed`))
+		create()
+		mounted := make(chan map[string]any, 1)
+		go func() { defer GinkgoRecover(); mounted <- call(d.handleMount, nameRequest{Name: testVolumeID}) }()
+		Consistently(mounted, 50*time.Millisecond).ShouldNot(Receive())
+		Expect(factory.NewCallCount()).To(Equal(1))
+
+		exited <- errors.New("killed")
+		Eventually(unmounted).Should(Receive(HaveKeyWithValue("Err", "")))
+		Eventually(mounted).Should(Receive(HaveKeyWithValue("Err", "")))
+	})
 	It("returns paths and lists and makes absent unmount/remove idempotent", func() {
 		create()
 		Expect(call(d.handleGet, nameRequest{Name: testVolumeID})["Err"]).To(BeEmpty())
@@ -395,3 +421,15 @@ var _ = Describe("Volume lifecycle", func() {
 		Expect(mountWithOverrides("/nonexistent", "/mount", "/cache")).To(HaveOccurred())
 	})
 })
+
+// lockedWriter serializes writes from the goroutines that log during a spec.
+type lockedWriter struct {
+	w  *bytes.Buffer
+	mu *sync.Mutex
+}
+
+func (l lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
+}

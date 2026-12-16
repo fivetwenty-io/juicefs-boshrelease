@@ -108,6 +108,7 @@ type driver struct {
 	bootID          func() string
 	clock           func() time.Time
 	cacheRetention  time.Duration
+	reapLogInterval time.Duration
 	// unsaved is set while the state on disk lags the state in memory,
 	// because the last save failed.
 	unsaved bool
@@ -1225,7 +1226,7 @@ func (d *driver) stopProcess(p *mountProcess, mountpoint string) (killed bool, e
 			if killErr := p.cmd.Kill(); killErr != nil {
 				err = fmt.Errorf("kill after TERM did not stop it: %w", killErr)
 			}
-			<-p.exited
+			d.waitReaped(p, mountpoint)
 		}
 	}
 	if mountpoint != "" {
@@ -1234,6 +1235,29 @@ func (d *driver) stopProcess(p *mountProcess, mountpoint string) (killed bool, e
 		}
 	}
 	return killed, err
+}
+
+// waitReaped waits, without a limit, for a killed client to be reaped, so
+// that a new client for the volume never starts while the old one may still
+// be alive. A client stuck in the kernel can take a long time, so the wait
+// is logged at an interval to show which mount every request for the volume,
+// and a shutdown, is waiting on.
+func (d *driver) waitReaped(p *mountProcess, mountpoint string) {
+	interval := d.reapLogInterval
+	if interval <= 0 {
+		interval = time.Minute
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	began := time.Now()
+	for {
+		select {
+		case <-p.exited:
+			return
+		case <-ticker.C:
+			log.Printf("volume driver: JuiceFS client at %s has not exited %s after it was killed, and requests for its volume wait until it does", mountpoint, time.Since(began).Round(time.Second))
+		}
+	}
 }
 
 // anyBusy returns the busy channel of a volume whose client is starting or

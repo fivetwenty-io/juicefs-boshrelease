@@ -115,3 +115,15 @@ $launcher admin $config gc --delete
 The launcher runs gc with 10 threads, the JuiceFS default, and rejects any higher count because higher counts can exhaust DNS lookups against the object store. A gc run lists the whole bucket, so start it in a `tmux` or `screen` session and expect it to take a while on a large filesystem. It honors the current `TrashDays`, so with trash at `0` it empties all of the trash. It leaves objects written in the last hour alone, so a run straight after a large delete may report them as skipped.
 
 After a large delete, an object store on a thin pool may also need a trim on its host before the pool shows the space as free.
+
+## Dumping the metadata
+
+The launcher's `admin dump` action writes the filesystem metadata to a JSON file, which is useful for a backup or for inspecting the tree before a large delete. It needs only the metadata engine, so it works on any VM with the `juicefs-volume` job whether or not the volume is mounted there, including when the mount is down.
+
+```sh
+$launcher admin $config dump /var/vcap/store/juicefs-meta-dump.json
+```
+
+The output path must be absolute and must not exist yet, and the launcher refuses to overwrite a file. It creates the file so that only root can read it. It never writes to standard output, so a path of `-` is an error. A path that ends in `.gz` or `.zstd` produces a compressed dump.
+
+JuiceFS masks the object store secret key and the session token in the dump, and the launcher never asks it to keep them. The dump still holds the access key, the file names, and the directory tree, so we treat it as private.

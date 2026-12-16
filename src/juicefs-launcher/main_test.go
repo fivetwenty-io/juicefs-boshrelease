@@ -187,6 +187,78 @@ var _ = Describe("Launching JuiceFS", func() {
 			}
 		})
 	})
+	Describe("metadata dump", func() {
+		const metaURL = "postgres://identity:@database.internal:5432/juicefs"
+		var out string
+		BeforeEach(func() {
+			out = filepath.Join(GinkgoT().TempDir(), "meta.json")
+			cfg.Storage.SecretKey = "object-secret"
+			cfg.Encryption.Passphrase = "rsa-passphrase"
+		})
+		It("dumps the metadata with the secrets only in the environment", func() {
+			Expect(launch("admin", "dump", out)).To(Succeed())
+			Expect(runner.RunCallCount()).To(Equal(1))
+			executable, args, env, ch := runner.RunArgsForCall(0)
+			Expect(executable).To(Equal("/var/vcap/packages/juicefs/bin/juicefs"))
+			Expect(args).To(Equal([]string{"--no-agent", "dump", metaURL, out}))
+			Expect(env).To(ContainElements("META_PASSWORD=db-secret", "SECRET_KEY=object-secret", "JFS_RSA_PASSPHRASE=rsa-passphrase"))
+			Expect(strings.Join(args, " ")).NotTo(ContainSubstring("db-secret"))
+			Expect(strings.Join(args, " ")).NotTo(ContainSubstring("object-secret"))
+			Expect(ch).To(Equal((<-chan os.Signal)(signals)))
+		})
+		It("never asks JuiceFS to keep the secret keys", func() {
+			Expect(launch("admin", "dump", out)).To(Succeed())
+			_, args, _, _ := runner.RunArgsForCall(0)
+			Expect(args).NotTo(ContainElement(ContainSubstring("keep-secret-key")))
+		})
+		It("has the output files private before JuiceFS writes to them", func() {
+			var modes []os.FileMode
+			runner.RunStub = func(string, []string, []string, <-chan os.Signal) error {
+				for _, name := range []string{out, out + ".tmp"} {
+					info, err := os.Stat(name)
+					Expect(err).NotTo(HaveOccurred())
+					modes = append(modes, info.Mode().Perm())
+				}
+				return nil
+			}
+			Expect(launch("admin", "dump", out)).To(Succeed())
+			Expect(modes).To(Equal([]os.FileMode{0600, 0600}))
+		})
+		It("makes a loose leftover temporary file private", func() {
+			Expect(os.WriteFile(out+".tmp", []byte("old"), 0644)).To(Succeed())
+			Expect(launch("admin", "dump", out)).To(Succeed())
+			info, err := os.Stat(out + ".tmp")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(info.Mode().Perm()).To(Equal(os.FileMode(0600)))
+		})
+		It("refuses to overwrite an existing file", func() {
+			Expect(os.WriteFile(out, []byte("keep me"), 0600)).To(Succeed())
+			Expect(launch("admin", "dump", out)).To(MatchError(ContainSubstring("already exists")))
+			Expect(runner.RunCallCount()).To(BeZero())
+			kept, err := os.ReadFile(out)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(kept)).To(Equal("keep me"))
+		})
+		It("removes the files it created when the dump fails", func() {
+			runner.RunReturns(errors.New("exit status 1"))
+			Expect(launch("admin", "dump", out)).To(MatchError("exit status 1"))
+			Expect(out).NotTo(BeAnExistingFile())
+			Expect(out + ".tmp").NotTo(BeAnExistingFile())
+		})
+		It("requires one absolute output path and never writes to standard output", func() {
+			Expect(launch("admin", "dump")).To(MatchError(ContainSubstring("admin dump requires one output file path")))
+			Expect(launch("admin", "dump", "-")).To(MatchError(ContainSubstring("admin dump requires one output file path")))
+			Expect(launch("admin", "dump", "")).To(MatchError(ContainSubstring("admin dump requires one output file path")))
+			Expect(launch("admin", "dump", "relative.json")).To(MatchError(ContainSubstring("must be an absolute path")))
+			Expect(launch("admin", "dump", out, "--keep-secret-key")).To(MatchError(ContainSubstring("admin dump requires one output file path")))
+			Expect(runner.RunCallCount()).To(BeZero())
+		})
+		It("does not need the volume to be mounted", func() {
+			Expect(launch("admin", "dump", out)).To(Succeed())
+			_, args, _, _ := runner.RunArgsForCall(0)
+			Expect(args).NotTo(ContainElement(cfg.Volume.MountPoint))
+		})
+	})
 	Describe("object store key rotation", func() {
 		const metaURL = "postgres://identity:@database.internal:5432/juicefs"
 		BeforeEach(func() {

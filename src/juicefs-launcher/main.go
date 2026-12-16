@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"math"
 	"net"
 	"net/url"
 	"os"
@@ -61,6 +62,11 @@ type config struct {
 		// filesystem, which spreads load on object stores that shard by key
 		// prefix. JuiceFS cannot change it on an existing filesystem.
 		HashPrefix *bool `json:"hashPrefix"`
+		// CapacityGiB and Inodes are the hard quotas that format gives a new
+		// filesystem and config converges on an existing one. Zero removes a
+		// quota. Without them, the launcher leaves the quotas to JuiceFS.
+		CapacityGiB *int64 `json:"capacityGiB"`
+		Inodes      *int64 `json:"inodes"`
 		// NoBGJob turns off the client's background jobs (trash expiry, slice
 		// cleanup, and stale session cleanup) for a mount that must not own them.
 		NoBGJob bool `json:"noBGJob"`
@@ -73,6 +79,9 @@ const maxTrashDays = 36500
 
 // compressions are the algorithms JuiceFS accepts for format --compress.
 var compressions = []string{"lz4", "zstd", "none"}
+
+// maxCapacityGiB keeps the capacity quota in bytes within a signed 64-bit integer.
+const maxCapacityGiB = math.MaxInt64 >> 30
 
 // JuiceFS rounds a block size down to a power of two and clamps it to this
 // range, so the launcher accepts only values that JuiceFS uses as given.
@@ -89,15 +98,22 @@ func formatSettings(cfg config) error {
 	if size := cfg.Volume.BlockSizeKiB; size != nil && (*size < minBlockSizeKiB || *size > maxBlockSizeKiB || *size&(*size-1) != 0) {
 		return fmt.Errorf("invalid block size %d KiB: want a power of two from %d to %d", *size, minBlockSizeKiB, maxBlockSizeKiB)
 	}
+	if capacity := cfg.Volume.CapacityGiB; capacity != nil && (*capacity < 0 || *capacity > maxCapacityGiB) {
+		return fmt.Errorf("invalid capacity %d GiB: want 0 to %d", *capacity, maxCapacityGiB)
+	}
+	if inodes := cfg.Volume.Inodes; inodes != nil && *inodes < 0 {
+		return fmt.Errorf("invalid inodes %d: want 0 or more", *inodes)
+	}
 	return nil
 }
 
 // formatCommands returns the juicefs runs that initialize a filesystem.
-// format --no-update creates a missing filesystem with the retention and
-// compression, and does nothing to an existing one. config then brings the
-// retention of an existing filesystem to the configured value, and prints
-// "Nothing changed." when it already matches. --yes answers the prompt that
-// JuiceFS shows when trash is turned off, because the launcher has no terminal.
+// format --no-update creates a missing filesystem with the configured
+// settings, and does nothing to an existing one. config then brings the
+// retention and quotas of an existing filesystem to the configured values, and
+// prints "Nothing changed." when they already match. --yes answers the prompts
+// that JuiceFS shows when trash is turned off or a quota is below current
+// usage, because the launcher has no terminal.
 // --no-agent is a global option, so it precedes the command, and it keeps each
 // short run from taking a loopback port for a debug server.
 func formatCommands(cfg config, metaURL string) ([][]string, error) {
@@ -117,9 +133,24 @@ func formatCommands(cfg config, metaURL string) ([][]string, error) {
 	if cfg.Volume.HashPrefix != nil && *cfg.Volume.HashPrefix {
 		format = append(format, "--hash-prefix")
 	}
-	commands := [][]string{append(format, metaURL, cfg.Volume.Name)}
+	var converge []string
 	if cfg.Volume.TrashDays != nil {
-		commands = append(commands, []string{"--no-agent", "config", "--trash-days", strconv.Itoa(*cfg.Volume.TrashDays), "--yes", metaURL})
+		converge = append(converge, "--trash-days", strconv.Itoa(*cfg.Volume.TrashDays))
+	}
+	if cfg.Volume.CapacityGiB != nil {
+		capacity := strconv.FormatInt(*cfg.Volume.CapacityGiB, 10)
+		format = append(format, "--capacity", capacity)
+		converge = append(converge, "--capacity", capacity)
+	}
+	if cfg.Volume.Inodes != nil {
+		inodes := strconv.FormatInt(*cfg.Volume.Inodes, 10)
+		format = append(format, "--inodes", inodes)
+		converge = append(converge, "--inodes", inodes)
+	}
+	commands := [][]string{append(format, metaURL, cfg.Volume.Name)}
+	if len(converge) > 0 {
+		update := append([]string{"--no-agent", "config"}, converge...)
+		commands = append(commands, append(update, "--yes", metaURL))
 	}
 	return commands, nil
 }

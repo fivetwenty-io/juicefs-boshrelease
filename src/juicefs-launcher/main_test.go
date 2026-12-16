@@ -216,6 +216,59 @@ var _ = Describe("Launching JuiceFS", func() {
 			Entry("above the largest", 32768, false),
 		)
 	})
+	Describe("capacity and inode quotas", func() {
+		const metaURL = "postgres://identity:@database.internal:5432/juicefs"
+		quota := func(n int64) *int64 { return &n }
+		It("formats a new filesystem with them, then converges an existing one", func() {
+			cfg.Volume.CapacityGiB = quota(100)
+			cfg.Volume.Inodes = quota(1000000)
+			Expect(launch("format")).To(Succeed())
+			Expect(runner.RunCallCount()).To(Equal(2))
+			_, args, _, _ := runner.RunArgsForCall(0)
+			Expect(args).To(Equal([]string{"--no-agent", "format", "--no-update", "--storage", "wasb", "--bucket", cfg.Storage.Bucket, "--capacity", "100", "--inodes", "1000000", metaURL, "volume"}))
+			_, args, _, _ = runner.RunArgsForCall(1)
+			Expect(args).To(Equal([]string{"--no-agent", "config", "--capacity", "100", "--inodes", "1000000", "--yes", metaURL}))
+		})
+		It("removes a quota that is set to zero", func() {
+			cfg.Volume.TrashDays = new(int)
+			cfg.Volume.CapacityGiB = quota(0)
+			cfg.Volume.Inodes = quota(0)
+			Expect(launch("format")).To(Succeed())
+			_, args, _, _ := runner.RunArgsForCall(1)
+			Expect(args).To(Equal([]string{"--no-agent", "config", "--trash-days", "0", "--capacity", "0", "--inodes", "0", "--yes", metaURL}))
+		})
+		It("leaves the quotas of an existing filesystem alone when the configuration omits them", func() {
+			Expect(launch("format")).To(Succeed())
+			Expect(runner.RunCallCount()).To(Equal(1))
+			_, args, _, _ := runner.RunArgsForCall(0)
+			Expect(args).NotTo(ContainElement("--capacity"))
+			Expect(args).NotTo(ContainElement("--inodes"))
+		})
+		It("reads both quotas from the rendered configuration and leaves them out of mounts", func() {
+			Expect(os.WriteFile(path, []byte(`{"metadata":{"type":"postgres","host":"database.internal","user":"identity","database":"juicefs"},"storage":{"type":"wasb","bucket":"https://container.blob.core.windows.net","access_key":"account"},"volume":{"name":"volume","mountPoint":"/mount","capacityGiB":5,"inodes":7}}`), 0600)).To(Succeed())
+			Expect(runWith("format", path, runner, signals, nil)).To(Succeed())
+			_, args, _, _ := runner.RunArgsForCall(1)
+			Expect(args).To(ContainElements("--capacity", "5", "--inodes", "7"))
+			Expect(runWith("mount", path, runner, signals, func() error { return nil })).To(Succeed())
+			_, args, _, _ = runner.RunArgsForCall(2)
+			Expect(args).NotTo(ContainElement("--capacity"))
+			Expect(args).NotTo(ContainElement("--inodes"))
+		})
+		DescribeTable("rejects quotas JuiceFS cannot store before running anything", func(capacity, inodes *int64, message string) {
+			cfg.Volume.CapacityGiB = capacity
+			cfg.Volume.Inodes = inodes
+			Expect(launch("format")).To(MatchError(message))
+			Expect(runner.RunCallCount()).To(BeZero())
+		},
+			Entry("negative capacity", quota(-1), nil, "invalid capacity -1 GiB: want 0 to 8589934591"),
+			Entry("capacity whose size in bytes overflows", quota(8589934592), nil, "invalid capacity 8589934592 GiB: want 0 to 8589934591"),
+			Entry("negative inodes", nil, quota(-1), "invalid inodes -1: want 0 or more"),
+		)
+		It("accepts the largest capacity", func() {
+			cfg.Volume.CapacityGiB = quota(8589934591)
+			Expect(launch("format")).To(Succeed())
+		})
+	})
 	Describe("background jobs", func() {
 		It("turns them off for a mount that does not own them", func() {
 			cfg.Volume.CacheSizeMiB = 1024

@@ -665,6 +665,23 @@ func (d *driver) mountpointFree(id string) bool {
 	return true
 }
 
+// forget drops an idle volume from memory and from the state file, and then
+// deletes its mount files. The caller holds d.mu and has checked that the
+// volume is idle. Memory and the state file stay in step when the save
+// fails, and a volume whose mountpoint is still mounted stays in both.
+func (d *driver) forget(id string, v *volume) error {
+	if err := d.detachStale(filepath.Join(d.mountRoot, id)); err != nil {
+		return fmt.Errorf("keep volume %s while its mountpoint is mounted: %w", id, err)
+	}
+	delete(d.volumes, id)
+	if err := d.save(); err != nil {
+		d.volumes[id] = v
+		return fmt.Errorf("forget volume %s: %w", id, err)
+	}
+	d.removeMountFiles(id)
+	return nil
+}
+
 // removeMountFiles deletes the volume's mountpoint directory and its client
 // configuration. The directory goes with os.Remove, which refuses a directory
 // that is not empty or is still a mountpoint, so a live or stale mount is
@@ -684,16 +701,12 @@ func (d *driver) removeMountFiles(id string) {
 // volume whose client is starting or stopping is busy and stays, and the
 // request that ends the start or stop calls forgetIfIdle again.
 func (d *driver) forgetIfIdle(id string, v *volume) {
-	if d.volumes[id] != v || !v.idle() || !d.mountpointFree(id) {
+	if d.volumes[id] != v || !v.idle() {
 		return
 	}
-	delete(d.volumes, id)
-	if err := d.save(); err != nil {
-		d.volumes[id] = v
-		log.Printf("volume driver: forget volume %s: %v", id, err)
-		return
+	if err := d.forget(id, v); err != nil {
+		log.Printf("volume driver: %v", err)
 	}
-	d.removeMountFiles(id)
 }
 
 // save writes the volumes and the plain-name counts. The caller holds d.mu.
@@ -1104,12 +1117,15 @@ func (d *driver) handleRemove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if ref.container != "" {
-		// A container's name stands for its reference only, and the volume
-		// itself stays for the other containers.
+		// A container's name stands for its reference only. Removing it
+		// settles that container's Create, and the volume itself goes only
+		// when no other container needs it.
 		if v.holds(ref.container) {
 			write(w, errorResponse{Err: "cannot remove a mounted volume"})
 			return
 		}
+		v.mountAbandoned(ref)
+		d.forgetIfIdle(ref.id, v)
 		write(w, errorResponse{})
 		return
 	}
@@ -1117,9 +1133,11 @@ func (d *driver) handleRemove(w http.ResponseWriter, r *http.Request) {
 		write(w, errorResponse{Err: "cannot remove a mounted volume"})
 		return
 	}
-	delete(d.volumes, ref.id)
-	if err := d.save(); err != nil {
-		d.volumes[ref.id] = v
+	if !v.idle() {
+		write(w, errorResponse{Err: "cannot remove a volume that is about to be mounted"})
+		return
+	}
+	if err := d.forget(ref.id, v); err != nil {
 		write(w, errorResponse{Err: err.Error()})
 		return
 	}

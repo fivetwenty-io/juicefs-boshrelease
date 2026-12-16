@@ -482,6 +482,65 @@ var _ = Describe("Driver restart", func() {
 			Expect(d.volumes).To(BeEmpty())
 		})
 
+		Describe("Remove", func() {
+			remove := func(d *driver, name string) any {
+				return callHandler(d.handleRemove, nameRequest{Name: name})["Err"]
+			}
+			idleVolume := func() *driver {
+				d := start()
+				d.volumes[testVolumeID] = &volume{Subdir: testSubdir}
+				Expect(d.save()).To(Succeed())
+				Expect(os.MkdirAll(filepath.Join(mountsDir(), testVolumeID), 0755)).To(Succeed())
+				Expect(os.WriteFile(filepath.Join(mountsDir(), testVolumeID+".json"), []byte("{}"), 0600)).To(Succeed())
+				return d
+			}
+
+			It("removes an idle volume along with its state and mount files", func() {
+				d := idleVolume()
+				Expect(remove(d, testVolumeID)).To(BeEmpty())
+				Expect(d.volumes).To(BeEmpty())
+				Expect(persisted()).To(BeEmpty())
+				Expect(filepath.Join(mountsDir(), testVolumeID)).NotTo(BeADirectory())
+				Expect(filepath.Join(mountsDir(), testVolumeID+".json")).NotTo(BeAnExistingFile())
+			})
+
+			It("keeps a volume whose Create is still waiting for its Mount", func() {
+				d := start()
+				Expect(callHandler(d.handleCreate, createRequest{Name: testVolumeID, Opts: map[string]any{"subdir": testSubdir}})["Err"]).To(BeEmpty())
+				Expect(remove(d, testVolumeID)).To(ContainSubstring("about to be mounted"))
+				Expect(d.volumes).To(HaveKey(testVolumeID))
+				Expect(persisted()).To(HaveKey(testVolumeID))
+			})
+
+			It("keeps a volume whose stale mount cannot be detached", func() {
+				d := idleVolume()
+				mounts.UnmountReturns(errors.New("device or resource busy"))
+				Expect(remove(d, testVolumeID)).To(ContainSubstring("device or resource busy"))
+				Expect(d.volumes).To(HaveKey(testVolumeID))
+				Expect(persisted()).To(HaveKey(testVolumeID))
+			})
+
+			It("keeps the volume in memory and on disk in step when the save fails", func() {
+				d := idleVolume()
+				Expect(os.Mkdir(filepath.Join(root, "references.json.tmp"), 0700)).To(Succeed())
+				Expect(remove(d, testVolumeID)).NotTo(BeEmpty())
+				Expect(d.volumes).To(HaveKey(testVolumeID))
+				Expect(persisted()).To(HaveKey(testVolumeID))
+				Expect(filepath.Join(mountsDir(), testVolumeID)).To(BeADirectory())
+			})
+
+			It("settles a container's own Create and forgets the volume when nothing else needs it", func() {
+				d := start()
+				Expect(callHandler(d.handleCreate, createRequest{Name: nameA, Opts: map[string]any{"subdir": testSubdir}})["Err"]).To(BeEmpty())
+				Expect(callHandler(d.handleCreate, createRequest{Name: nameB, Opts: map[string]any{"subdir": testSubdir}})["Err"]).To(BeEmpty())
+				Expect(remove(d, nameA)).To(BeEmpty())
+				Expect(d.volumes).To(HaveKey(testVolumeID))
+				Expect(remove(d, nameB)).To(BeEmpty())
+				Expect(d.volumes).To(BeEmpty())
+				Expect(persisted()).To(BeEmpty())
+			})
+		})
+
 		It("forgets an idle volume when the rep's purge unmounts it", func() {
 			d := start()
 			d.volumes[testVolumeID] = &volume{Subdir: testSubdir}

@@ -40,12 +40,18 @@ const (
 // counted, and the count is persisted across driver restarts so an Unmount
 // from a container that mounted before the restart is absorbed by its own
 // reference and never stops a mount that a newer container uses.
+//
+// Starting and stopping a client can take many seconds, so neither holds d.mu.
+// busy is set while either is in progress and is closed when it ends. Other
+// requests for the same volume wait for it, while requests for other volumes
+// go ahead. A busy volume never has a client in proc.
 type volume struct {
 	Subdir     string
 	Mountpoint string
 	containers map[string]struct{}
 	legacyRefs int
 	proc       *mountProcess
+	busy       chan struct{}
 }
 
 // mountProcess is one foreground JuiceFS client. exited is closed once the
@@ -473,7 +479,11 @@ func (d *driver) handleMount(w http.ResponseWriter, r *http.Request) {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	v := d.volumes[ref.id]
+	v, err := d.settledVolume(ref.id)
+	if err != nil {
+		write(w, mountResponse{Err: err.Error()})
+		return
+	}
 	if v == nil {
 		write(w, mountResponse{Err: "volume must be created before it is mounted"})
 		return
@@ -485,15 +495,10 @@ func (d *driver) handleMount(w http.ResponseWriter, r *http.Request) {
 		v.proc, v.Mountpoint = nil, ""
 	}
 	if v.proc == nil {
-		proc, mountpoint, err := d.launch(ref.id, v.Subdir)
-		if err != nil {
-			if proc != nil {
-				_, _ = d.stopProcess(proc, mountpoint)
-			}
+		if err := d.startClient(ref.id, v); err != nil {
 			write(w, mountResponse{Err: err.Error()})
 			return
 		}
-		v.proc, v.Mountpoint = proc, mountpoint
 	}
 	if err := d.addReference(v, ref); err != nil {
 		d.releaseIfUnused(ref.id, v)
@@ -501,6 +506,70 @@ func (d *driver) handleMount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	write(w, mountResponse{Mountpoint: v.Mountpoint})
+}
+
+// settledVolume returns the named volume once no client is starting or
+// stopping for it. The caller holds d.mu, which is released while waiting.
+func (d *driver) settledVolume(id string) (*volume, error) {
+	for {
+		v := d.volumes[id]
+		if v == nil || v.busy == nil {
+			return v, nil
+		}
+		busy := v.busy
+		d.mu.Unlock()
+		select {
+		case <-busy:
+			d.mu.Lock()
+		case <-d.stop:
+			d.mu.Lock()
+			return nil, errors.New("driver shutting down")
+		}
+	}
+}
+
+// markBusy marks the volume as starting or stopping its client, and returns
+// the function that clears the mark. The caller holds d.mu for both.
+func markBusy(v *volume) func() {
+	busy := make(chan struct{})
+	v.busy = busy
+	return func() {
+		v.busy = nil
+		close(busy)
+	}
+}
+
+func (d *driver) shuttingDown() bool {
+	select {
+	case <-d.stop:
+		return true
+	default:
+		return false
+	}
+}
+
+// startClient starts the volume's client without holding d.mu, and installs
+// it once its mount is ready. The caller holds d.mu, has settled the volume,
+// and found no client.
+func (d *driver) startClient(id string, v *volume) error {
+	done := markBusy(v)
+	subdir := v.Subdir
+	d.mu.Unlock()
+	proc, mountpoint, err := d.launch(id, subdir)
+	if err == nil && d.shuttingDown() {
+		err = errors.New("driver shutting down")
+	}
+	if err != nil && proc != nil {
+		if _, stopErr := d.stopProcess(proc, mountpoint); stopErr != nil {
+			log.Printf("volume driver: stop JuiceFS client for %s: %v", id, stopErr)
+		}
+	}
+	d.mu.Lock()
+	if err == nil {
+		v.proc, v.Mountpoint = proc, mountpoint
+	}
+	done()
+	return err
 }
 
 // launch starts a JuiceFS client for the volume and waits until its mount is
@@ -603,18 +672,28 @@ func (d *driver) dropReference(v *volume, ref volumeRef) (bool, error) {
 }
 
 // releaseIfUnused stops the volume's client once no reference is left. The
-// caller holds d.mu.
+// caller holds d.mu, which is released while the client stops, so the stop
+// delays only requests for this volume.
 func (d *driver) releaseIfUnused(id string, v *volume) {
 	if v.references() > 0 || v.proc == nil {
 		return
 	}
 	proc, mountpoint := v.proc, v.Mountpoint
 	v.proc, v.Mountpoint = nil, ""
-	if _, err := d.stopProcess(proc, mountpoint); err != nil {
+	done := markBusy(v)
+	d.mu.Unlock()
+	_, err := d.stopProcess(proc, mountpoint)
+	d.mu.Lock()
+	done()
+	if err != nil {
 		log.Printf("volume driver: stop JuiceFS client for %s: %v", id, err)
 	}
 }
 
+// handleUnmount does not wait for a busy volume. A busy volume has no client
+// to stop, and removing a reference needs none: a client that is starting is
+// kept by the Mount that starts it, and one that is stopping had no reference
+// left.
 func (d *driver) handleUnmount(w http.ResponseWriter, r *http.Request) {
 	_, ref, ok := decodeVolumeRef(r)
 	if !ok {
@@ -647,7 +726,11 @@ func (d *driver) handleRemove(w http.ResponseWriter, r *http.Request) {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	v := d.volumes[ref.id]
+	v, err := d.settledVolume(ref.id)
+	if err != nil {
+		write(w, errorResponse{Err: err.Error()})
+		return
+	}
 	if v == nil {
 		write(w, errorResponse{})
 		return
@@ -677,25 +760,33 @@ func (d *driver) handleRemove(w http.ResponseWriter, r *http.Request) {
 
 // unmountAll stops every mount at once, so a driver shutdown takes at most one
 // process shutdown timeout however many volumes the cell has mounted. It logs
-// the start, each mount with how long it took to stop, and the end. References
-// stay, because the containers that hold them still exist and will send their
-// Unmounts to the next driver process.
+// the start, each mount with how long it took to stop, and the end. It first
+// waits for clients that are starting or stopping, and it holds d.mu only
+// while it reads and updates the volumes. References stay, because the
+// containers that hold them still exist and will send their Unmounts to the
+// next driver process.
 func (d *driver) unmountAll() {
 	d.mu.Lock()
-	defer d.mu.Unlock()
+	for busy := d.anyBusy(); busy != nil; busy = d.anyBusy() {
+		d.mu.Unlock()
+		<-busy
+		d.mu.Lock()
+	}
 	began := time.Now()
 	type activeMount struct {
 		id         string
 		proc       *mountProcess
 		mountpoint string
+		done       func()
 	}
 	var active []activeMount
 	for id, v := range d.volumes {
 		if v.proc != nil {
-			active = append(active, activeMount{id: id, proc: v.proc, mountpoint: v.Mountpoint})
+			active = append(active, activeMount{id: id, proc: v.proc, mountpoint: v.Mountpoint, done: markBusy(v)})
 			v.proc, v.Mountpoint = nil, ""
 		}
 	}
+	d.mu.Unlock()
 	log.Printf("volume driver shutdown: stopping %d mounts", len(active))
 	var stopping sync.WaitGroup
 	var mu sync.Mutex
@@ -721,7 +812,13 @@ func (d *driver) unmountAll() {
 		})
 	}
 	stopping.Wait()
-	if err := d.save(); err != nil {
+	d.mu.Lock()
+	for _, m := range active {
+		m.done()
+	}
+	err := d.save()
+	d.mu.Unlock()
+	if err != nil {
 		log.Printf("volume driver shutdown: save state: %v", err)
 	}
 	log.Printf("volume driver shutdown: finished stopping mounts: %d stopped, %d failed in %s", stopped, failed, time.Since(began).Round(time.Millisecond))
@@ -751,6 +848,17 @@ func (d *driver) stopProcess(p *mountProcess, mountpoint string) (killed bool, e
 		}
 	}
 	return killed, err
+}
+
+// anyBusy returns the busy channel of a volume whose client is starting or
+// stopping, or nil when there is none. The caller holds d.mu.
+func (d *driver) anyBusy() chan struct{} {
+	for _, v := range d.volumes {
+		if v.busy != nil {
+			return v.busy
+		}
+	}
+	return nil
 }
 
 func (p *mountProcess) hasExited() bool {

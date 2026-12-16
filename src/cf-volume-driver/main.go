@@ -27,6 +27,11 @@ const (
 	launcherBin = "/var/vcap/packages/juicefs-launcher/bin/juicefs-launcher"
 )
 
+// errShuttingDown refuses a request that arrives after SIGTERM, because the
+// shutdown that follows stops every client, including one a new reference
+// would use.
+var errShuttingDown = errors.New("driver shutting down")
+
 // volume is one JuiceFS subdirectory that the cell mounts once and shares
 // among every container bound to it.
 //
@@ -547,6 +552,10 @@ func (d *driver) handleCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.shuttingDown() {
+		write(w, errorResponse{Err: errShuttingDown.Error()})
+		return
+	}
 	if existing := d.volumes[ref.id]; existing != nil && existing.Subdir != subdir {
 		write(w, errorResponse{Err: "volume id already has different configuration"})
 		return
@@ -571,6 +580,9 @@ func (d *driver) handleMount(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	v, err := d.settledVolume(ref.id)
+	if err == nil && d.shuttingDown() {
+		err = errShuttingDown
+	}
 	if err != nil {
 		write(w, mountResponse{Err: err.Error()})
 		return
@@ -625,7 +637,7 @@ func (d *driver) settledVolume(id string) (*volume, error) {
 			d.mu.Lock()
 		case <-d.stop:
 			d.mu.Lock()
-			return nil, errors.New("driver shutting down")
+			return nil, errShuttingDown
 		}
 	}
 }
@@ -659,7 +671,7 @@ func (d *driver) startClient(id string, v *volume) error {
 	d.mu.Unlock()
 	proc, mountpoint, err := d.launch(id, subdir)
 	if err == nil && d.shuttingDown() {
-		err = errors.New("driver shutting down")
+		err = errShuttingDown
 	}
 	if err != nil && proc != nil {
 		if _, stopErr := d.stopProcess(proc, mountpoint); stopErr != nil {
@@ -1175,7 +1187,7 @@ func (d *driver) waitMounted(mountpoint string, proc *mountProcess, timeout time
 		}
 		select {
 		case <-d.stop:
-			return errors.New("driver shutting down")
+			return errShuttingDown
 		case <-proc.exited:
 			if proc.err == nil {
 				return errors.New("JuiceFS mount process exited before mounting")

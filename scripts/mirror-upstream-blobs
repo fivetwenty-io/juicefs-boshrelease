@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Copies every blob named by a blobstore_id under .final_builds/ from
+# upstream's public bucket into our bucket under the same ID. Blobs that
+# our bucket already holds are skipped, so the script is safe to rerun.
+#
+# Credentials come from AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY when
+# set, and otherwise from config/private.yml. No secret is ever printed.
+set -euo pipefail
+
+root=$(git rev-parse --show-toplevel)
+source_url=${UPSTREAM_BLOB_URL:-https://storage.googleapis.com/juicefs-release-blobs}
+bucket=${OCFP_BLOB_BUCKET:-$(ruby -ryaml -e 'puts YAML.load_file(ARGV[0]).dig("blobstore", "options", "bucket_name")' "$root/config/final.yml")}
+
+if [[ -z ${AWS_ACCESS_KEY_ID:-} || -z ${AWS_SECRET_ACCESS_KEY:-} ]]; then
+  private=$root/config/private.yml
+  if [[ ! -f $private ]]; then
+    echo "no AWS credentials in the environment and no $private" >&2
+    exit 1
+  fi
+  creds=$(ruby -ryaml -e '
+    o = YAML.load_file(ARGV[0]).dig("blobstore", "options") || {}
+    abort "config/private.yml lacks blobstore credentials" unless o["access_key_id"] && o["secret_access_key"]
+    puts o["access_key_id"], o["secret_access_key"]
+  ' "$private")
+  AWS_ACCESS_KEY_ID=$(sed -n 1p <<<"$creds")
+  AWS_SECRET_ACCESS_KEY=$(sed -n 2p <<<"$creds")
+  export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
+  unset creds
+fi
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+# One "blobstore_id checksum" pair per line, de-duplicated.
+entries=$(ruby -ryaml -e '
+  seen = {}
+  Dir.glob(File.join(ARGV[0], ".final_builds", "**", "index.yml")).sort.each do |f|
+    (YAML.load_file(f)["builds"] || {}).each_value do |b|
+      next unless b["blobstore_id"]
+      seen[b["blobstore_id"]] = b["sha1"]
+    end
+  end
+  seen.each { |id, sum| puts "#{id} #{sum}" }
+' "$root")
+
+copied=0
+present=0
+while read -r id sum; do
+  [[ -n $id ]] || continue
+  if aws s3api head-object --bucket "$bucket" --key "$id" >/dev/null 2>&1; then
+    present=$((present + 1))
+    echo "present  $id"
+    continue
+  fi
+  curl -fsSL --retry 3 -o "$tmp/$id" "$source_url/$id"
+  case $sum in
+    sha256:*) actual=sha256:$(shasum -a 256 "$tmp/$id" | cut -d' ' -f1) ;;
+    *)        actual=$(shasum -a 1 "$tmp/$id" | cut -d' ' -f1) ;;
+  esac
+  if [[ $actual != "$sum" ]]; then
+    echo "checksum mismatch for $id" >&2
+    exit 1
+  fi
+  aws s3 cp --only-show-errors "$tmp/$id" "s3://$bucket/$id"
+  rm -f "$tmp/$id"
+  copied=$((copied + 1))
+  echo "copied   $id"
+done <<<"$entries"
+
+echo "mirrored $copied blob(s), $present already present"

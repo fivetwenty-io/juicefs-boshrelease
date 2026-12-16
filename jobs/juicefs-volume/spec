@@ -37,7 +37,7 @@ properties:
     description: Name of the shared volume.
     default: juicefs-poc
   juicefs.volume.initialize:
-    description: Initialize an unformatted filesystem in the mount launcher on the bootstrap instance, retrying until backends and any local proxy are ready. On an existing filesystem it changes only the trash retention and the quotas that are set; compression, block size, and hash prefix stay as they are.
+    description: Initialize an unformatted filesystem in the mount launcher on the bootstrap instance, retrying until backends and any local proxy are ready. On an existing filesystem it changes only the trash retention and the quotas and bandwidth limits that are set; compression, block size, and hash prefix stay as they are.
     default: false
   juicefs.volume.trash_days:
     description: Days that removed files and the slices left behind by overwrites and compaction stay in JuiceFS trash before their space is freed (juicefs format and juicefs config --trash-days). 0 turns trash off, so space is freed within seconds of removal, with the hourly background job finishing anything the mount's delete slots could not take. Applied by the instance that initializes the filesystem, to new and existing filesystems alike. Must be an integer from 0 to 36500.
@@ -55,6 +55,10 @@ properties:
     description: Hard quota on the space of the whole filesystem in GiB (juicefs format and juicefs config --capacity), an integer from 0 to 8589934591. 0 removes the quota. Applied by the instance that initializes the filesystem, to new and existing filesystems alike. Unset leaves the quota of an existing filesystem as it is.
   juicefs.volume.inodes:
     description: Hard quota on the number of files and directories in the whole filesystem (juicefs format and juicefs config --inodes), a non-negative integer. 0 removes the quota. Applied by the instance that initializes the filesystem, to new and existing filesystems alike. Unset leaves the quota of an existing filesystem as it is.
+  juicefs.volume.upload_limit_mbps:
+    description: Default upload bandwidth limit of every client of the filesystem in Mbps (juicefs config --upload-limit), a non-negative integer. 0 removes the limit. Applied by the instance that initializes the filesystem, to new and existing filesystems alike. Unset leaves the limit of an existing filesystem as it is.
+  juicefs.volume.download_limit_mbps:
+    description: Default download bandwidth limit of every client of the filesystem in Mbps (juicefs config --download-limit), a non-negative integer. 0 removes the limit. Applied by the instance that initializes the filesystem, to new and existing filesystems alike. Unset leaves the limit of an existing filesystem as it is.
   juicefs.volume.background_jobs:
     description: Run the JuiceFS client background jobs on this mount. They expire trash, free delayed and leaked slices, finish deletes that other clients left pending, and clean up stale sessions. Keep it on for exactly one long-running mount, which is normally this one, and leave it off on the cell driver (juicefs.driver.background_jobs). Off passes --no-bgjob.
     default: true

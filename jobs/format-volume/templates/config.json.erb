@@ -18,6 +18,10 @@
   raise 'juicefs.volume.capacity_gib must be an integer from 0 to 8589934591' unless capacity.nil? || (capacity.is_a?(Integer) && capacity.between?(0, 8589934591))
   inodes = p('juicefs.volume.inodes', nil)
   raise 'juicefs.volume.inodes must be a non-negative integer' unless inodes.nil? || (inodes.is_a?(Integer) && inodes >= 0)
+  upload_limit = p('juicefs.volume.upload_limit_mbps', nil)
+  raise 'juicefs.volume.upload_limit_mbps must be a non-negative integer' unless upload_limit.nil? || (upload_limit.is_a?(Integer) && upload_limit >= 0)
+  download_limit = p('juicefs.volume.download_limit_mbps', nil)
+  raise 'juicefs.volume.download_limit_mbps must be a non-negative integer' unless download_limit.nil? || (download_limit.is_a?(Integer) && download_limit >= 0)
   config = {
     postgres: {host: db.instances.first.address, port: db.p('databases.port').to_s, database: 'juicefs', user: role['name'], password: role['password']},
     blobstore: {hostname: blob.p('blobstore.hostname'), caFile: '/var/vcap/jobs/format-volume/config/webdav-ca.crt', port: blob.p('blobstore.port').to_s, user: user['username'], password: user['password']},
@@ -25,4 +29,5 @@
   }
   config[:volume].merge!(blockSizeKiB: block_size, hashPrefix: hash_prefix)
   config[:volume].merge!({capacityGiB: capacity, inodes: inodes}.compact)
+  config[:volume].merge!({uploadLimitMbps: upload_limit, downloadLimitMbps: download_limit}.compact)
 %><%= JSON.generate(config) %>

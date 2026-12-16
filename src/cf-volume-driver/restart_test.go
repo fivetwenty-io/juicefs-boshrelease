@@ -235,6 +235,50 @@ var _ = Describe("Driver restart", func() {
 		Expect(d.volumes[testVolumeID].references()).To(Equal(1))
 	})
 
+	It("releases a plain-name reference whose save fails and writes the true count on a later save", func() {
+		savedCount := func() int {
+			contents, err := os.ReadFile(filepath.Join(root, "references.json"))
+			Expect(err).NotTo(HaveOccurred())
+			var references persistedReferences
+			Expect(json.Unmarshal(contents, &references)).To(Succeed())
+			return references.Legacy[testVolumeID]
+		}
+		d := start()
+		mount(d, testVolumeID)
+		mount(d, testVolumeID)
+		Expect(savedCount()).To(Equal(2))
+
+		blocked := filepath.Join(root, "references.json.tmp")
+		Expect(os.Mkdir(blocked, 0700)).To(Succeed())
+		Expect(callHandler(d.handleUnmount, nameRequest{Name: testVolumeID})["Err"]).NotTo(BeEmpty())
+		Expect(d.volumes[testVolumeID].references()).To(Equal(1))
+		Expect(clients.client(0).SignalCallCount()).To(BeZero())
+		Expect(savedCount()).To(Equal(2))
+
+		Expect(os.Remove(blocked)).To(Succeed())
+		d.maintain()
+		Expect(savedCount()).To(Equal(1))
+
+		unmount(d, testVolumeID)
+		Expect(clients.client(0).SignalCallCount()).To(Equal(1))
+		Expect(d.volumes).To(BeEmpty())
+	})
+
+	It("stops the client when the last plain-name reference is released even though its save fails", func() {
+		d := start()
+		mount(d, testVolumeID)
+		blocked := filepath.Join(root, "references.json.tmp")
+		Expect(os.Mkdir(blocked, 0700)).To(Succeed())
+		Expect(callHandler(d.handleUnmount, nameRequest{Name: testVolumeID})["Err"]).NotTo(BeEmpty())
+		Expect(clients.client(0).SignalCallCount()).To(Equal(1))
+		Expect(d.volumes).To(HaveKey(testVolumeID))
+
+		Expect(os.Remove(blocked)).To(Succeed())
+		d.maintain()
+		Expect(d.volumes).To(BeEmpty())
+		Expect(start().volumes).To(BeEmpty())
+	})
+
 	It("leaves no temporary files beside the state", func() {
 		d := start()
 		mount(d, testVolumeID)

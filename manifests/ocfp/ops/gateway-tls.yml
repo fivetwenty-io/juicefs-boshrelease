@@ -1,0 +1,36 @@
+---
+# Serve the S3 API over TLS.  The gateway reads its pair from
+# $HOME/.minio/certs, and the release installs it there.  The certificate
+# needs the gateway address as a subject alternative name.
+- type: replace
+  path: /variables/-
+  value:
+    name: juicefs_gateway_ca
+    type: certificate
+    options:
+      is_ca: true
+      common_name: juicefs-gateway-ca
+
+- type: replace
+  path: /variables/-
+  value:
+    name: juicefs_gateway_tls
+    type: certificate
+    options:
+      ca: juicefs_gateway_ca
+      common_name: juicefs-gateway
+      alternative_names: [((juicefs_gateway_address)), 127.0.0.1, localhost]
+      extended_key_usage: [server_auth]
+
+- type: replace
+  path: /instance_groups/name=juicefs/jobs/name=juicefs-gateway/properties/juicefs/gateway/tls?
+  value:
+    certificate: ((juicefs_gateway_tls.certificate))
+    key: ((juicefs_gateway_tls.private_key))
+    ca: ((juicefs_gateway_ca.certificate))
+
+- type: replace
+  path: /instance_groups/name=smoke-tests/jobs/name=smoke-tests/properties/smoke_tests/gateway/tls?
+  value:
+    enabled: true
+    ca: ((juicefs_gateway_ca.certificate))

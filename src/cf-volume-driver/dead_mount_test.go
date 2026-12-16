@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 
@@ -50,6 +51,20 @@ func (t *mountTable) Unmount(path string) error {
 	delete(t.dead, path)
 	t.detached = append(t.detached, path)
 	return nil
+}
+
+func (t *mountTable) MountedUnder(root string) ([]string, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var paths []string
+	for _, set := range []map[string]bool{t.live, t.dead} {
+		for path := range set {
+			if strings.HasPrefix(path, root+"/") {
+				paths = append(paths, path)
+			}
+		}
+	}
+	return paths, nil
 }
 
 func (t *mountTable) stat(path string) error {
@@ -219,5 +234,34 @@ var _ = Describe("Dead mounts", func() {
 		Expect(after.volumes).To(BeEmpty())
 		Expect(mountResponse(after, nameB)["Err"]).To(BeEmpty())
 		Expect(clients.count()).To(Equal(2))
+	})
+
+	It("detaches mounts under the mount root that the state file does not know about at startup", func() {
+		forgotten := filepath.Join(root, "mounts", "0f0f3e4b-1c5d-4e2a-9b7f-2d8c6a4e1b3c")
+		for _, path := range []string{mountpoint(), forgotten} {
+			Expect(os.MkdirAll(path, 0755)).To(Succeed())
+			table.mount(path)
+		}
+		table.crash(mountpoint())
+		outside := filepath.Join(root, "elsewhere")
+		table.mount(outside)
+
+		d := start()
+		Expect(d.volumes).To(BeEmpty())
+		Expect(table.Mounted(mountpoint())).To(BeFalse())
+		Expect(table.Mounted(forgotten)).To(BeFalse())
+		Expect(table.Mounted(outside)).To(BeTrue())
+		Expect(mountpoint()).NotTo(BeADirectory())
+		Expect(forgotten).NotTo(BeADirectory())
+		Expect(mountResponse(d, nameA)["Err"]).To(BeEmpty())
+	})
+
+	It("fails startup when a mount under the mount root cannot be detached", func() {
+		Expect(os.MkdirAll(mountpoint(), 0755)).To(Succeed())
+		table.mount(mountpoint())
+		table.crash(mountpoint())
+		table.failUnmounts(errors.New("device or resource busy"))
+		d := &driver{volumes: map[string]*volume{}, statePath: filepath.Join(root, "state.json"), mountRoot: filepath.Join(root, "mounts"), mounts: table, dirs: table}
+		Expect(d.recoverMounts()).To(MatchError(ContainSubstring("device or resource busy")))
 	})
 })

@@ -349,12 +349,24 @@ var _ = Describe("Volume lifecycle", func() {
 		Expect(runCommandUntilSignal(exec.Command("/bin/sh", "-c", "exit 0"))).To(Succeed())
 		Expect(runCommandUntilSignal(exec.Command("/nonexistent"))).To(HaveOccurred())
 	})
+	It("reads escaped and stacked mount points from the mount table", func() {
+		mountinfo := "22 1 0:21 / / rw - ext4 /dev/root rw\n" +
+			"40 22 0:40 / /var/vcap/data/mounts/a\\040b rw - fuse.juicefs JuiceFS:volume rw\n" +
+			"41 40 0:41 / /var/vcap/data/mounts/a\\040b rw - fuse.juicefs JuiceFS:volume rw\n" +
+			"42 22 0:42 / /var/vcap/data/back\\134slash\\ rw - tmpfs tmpfs rw\n"
+		Expect(parseMountPoints(mountinfo)).To(Equal([]string{"/", "/var/vcap/data/mounts/a b", "/var/vcap/data/mounts/a b", "/var/vcap/data/back\\slash\\"}))
+	})
 	It("inspects the host mount table without requiring a FUSE mount", func() {
 		mounted, err := isMounted("/")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(mounted).To(BeTrue())
 		_, err = (hostMounts{}).Mounted("/nonexistent")
 		Expect(err).NotTo(HaveOccurred())
+		under, err := (hostMounts{}).MountedUnder("/")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(under).NotTo(BeEmpty())
+		Expect(under).NotTo(ContainElement("/"))
+		Expect((hostMounts{}).MountedUnder("/nonexistent")).To(BeEmpty())
 		Expect(mountWithOverrides("/nonexistent", "/mount", "/cache")).To(HaveOccurred())
 	})
 })

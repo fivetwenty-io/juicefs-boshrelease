@@ -21,6 +21,19 @@ type FakeMounts struct {
 		result1 bool
 		result2 error
 	}
+	MountedUnderStub        func(string) ([]string, error)
+	mountedUnderMutex       sync.RWMutex
+	mountedUnderArgsForCall []struct {
+		arg1 string
+	}
+	mountedUnderReturns struct {
+		result1 []string
+		result2 error
+	}
+	mountedUnderReturnsOnCall map[int]struct {
+		result1 []string
+		result2 error
+	}
 	UnmountStub        func(string) error
 	unmountMutex       sync.RWMutex
 	unmountArgsForCall []struct {
@@ -96,6 +109,70 @@ func (fake *FakeMounts) MountedReturnsOnCall(i int, result1 bool, result2 error)
 	}
 	fake.mountedReturnsOnCall[i] = struct {
 		result1 bool
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *FakeMounts) MountedUnder(arg1 string) ([]string, error) {
+	fake.mountedUnderMutex.Lock()
+	ret, specificReturn := fake.mountedUnderReturnsOnCall[len(fake.mountedUnderArgsForCall)]
+	fake.mountedUnderArgsForCall = append(fake.mountedUnderArgsForCall, struct {
+		arg1 string
+	}{arg1})
+	stub := fake.MountedUnderStub
+	fakeReturns := fake.mountedUnderReturns
+	fake.recordInvocation("MountedUnder", []interface{}{arg1})
+	fake.mountedUnderMutex.Unlock()
+	if stub != nil {
+		return stub(arg1)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *FakeMounts) MountedUnderCallCount() int {
+	fake.mountedUnderMutex.RLock()
+	defer fake.mountedUnderMutex.RUnlock()
+	return len(fake.mountedUnderArgsForCall)
+}
+
+func (fake *FakeMounts) MountedUnderCalls(stub func(string) ([]string, error)) {
+	fake.mountedUnderMutex.Lock()
+	defer fake.mountedUnderMutex.Unlock()
+	fake.MountedUnderStub = stub
+}
+
+func (fake *FakeMounts) MountedUnderArgsForCall(i int) string {
+	fake.mountedUnderMutex.RLock()
+	defer fake.mountedUnderMutex.RUnlock()
+	argsForCall := fake.mountedUnderArgsForCall[i]
+	return argsForCall.arg1
+}
+
+func (fake *FakeMounts) MountedUnderReturns(result1 []string, result2 error) {
+	fake.mountedUnderMutex.Lock()
+	defer fake.mountedUnderMutex.Unlock()
+	fake.MountedUnderStub = nil
+	fake.mountedUnderReturns = struct {
+		result1 []string
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *FakeMounts) MountedUnderReturnsOnCall(i int, result1 []string, result2 error) {
+	fake.mountedUnderMutex.Lock()
+	defer fake.mountedUnderMutex.Unlock()
+	fake.MountedUnderStub = nil
+	if fake.mountedUnderReturnsOnCall == nil {
+		fake.mountedUnderReturnsOnCall = make(map[int]struct {
+			result1 []string
+			result2 error
+		})
+	}
+	fake.mountedUnderReturnsOnCall[i] = struct {
+		result1 []string
 		result2 error
 	}{result1, result2}
 }

@@ -2,6 +2,7 @@ package command
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"os/exec"
 )
@@ -16,20 +17,38 @@ type Runner interface {
 	Output(string, []string, []string, <-chan os.Signal) ([]byte, error)
 }
 
-type ExecRunner struct{}
+// ExecRunner runs commands with exec. Stdout and Stderr, when set, replace
+// the standard streams of this process for the commands it starts.
+type ExecRunner struct {
+	Stdout, Stderr io.Writer
+}
 
-func (ExecRunner) Run(path string, args, env []string, signals <-chan os.Signal) error {
+func (r ExecRunner) Run(path string, args, env []string, signals <-chan os.Signal) error {
 	cmd := exec.Command(path, args...)
-	cmd.Env, cmd.Stdout, cmd.Stderr = env, os.Stdout, os.Stderr
+	cmd.Env, cmd.Stdout, cmd.Stderr = env, r.stdout(), r.stderr()
 	return wait(cmd, signals)
 }
 
-func (ExecRunner) Output(path string, args, env []string, signals <-chan os.Signal) ([]byte, error) {
+func (r ExecRunner) Output(path string, args, env []string, signals <-chan os.Signal) ([]byte, error) {
 	cmd := exec.Command(path, args...)
 	var stdout bytes.Buffer
-	cmd.Env, cmd.Stdout, cmd.Stderr = env, &stdout, os.Stderr
+	cmd.Env, cmd.Stdout, cmd.Stderr = env, &stdout, r.stderr()
 	err := wait(cmd, signals)
 	return stdout.Bytes(), err
+}
+
+func (r ExecRunner) stdout() io.Writer {
+	if r.Stdout != nil {
+		return r.Stdout
+	}
+	return os.Stdout
+}
+
+func (r ExecRunner) stderr() io.Writer {
+	if r.Stderr != nil {
+		return r.Stderr
+	}
+	return os.Stderr
 }
 
 // wait runs the command, forwards the first signal to it, and returns once it exits.

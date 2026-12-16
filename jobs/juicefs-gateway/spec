@@ -1,0 +1,214 @@
+---
+name: juicefs-gateway
+
+description: |
+  JuiceFS S3 gateway.  It runs `juicefs gateway`, which serves a volume
+  through the S3 API on the MinIO server code that JuiceFS embeds.  The
+  volume appears as one bucket, named after the volume.  Managed by bpm.
+
+  The job reads the volume name, the metadata engine, the object store CA,
+  and the encryption passphrase from the juicefs_mount link that upstream's
+  juicefs-volume job provides, and from its own properties when the job has
+  no link.  A job in another deployment can therefore run a gateway against
+  the same volume, either by consuming the shared link or by setting the
+  properties.  The job builds the same metadata URL that the launcher builds,
+  without a password, and it hands the password to JuiceFS through the
+  environment file.  It supports PostgreSQL and MySQL metadata, and it does
+  not support the Azure PostgreSQL proxy or managed identity storage.
+
+  Upstream's juicefs-volume job owns the background jobs of the volume, which
+  are the trash expiry, the garbage collection, and the metadata backup, so
+  the gateway leaves them off by default.  Keep exactly one client with
+  background jobs on for each volume.
+
+  Upstream formats the volume inside the monit start of juicefs-volume, so
+  on a first deploy the gateway can start before the volume exists.  The
+  wrapper script waits for the volume, within a bounded time, before it
+  starts the server.
+
+packages:
+  - juicefs
+
+templates:
+  bin/pre-start.erb:        bin/pre-start
+  bin/post-start.erb:       bin/post-start
+  bin/run.erb:              bin/run
+  bin/s3-probe.erb:         bin/s3-probe
+  config/bpm.yml.erb:       config/bpm.yml
+  config/env.sh.erb:        config/env.sh
+  tls/store-ca.crt.erb:     tls/store-ca.crt
+  tls/certificate.pem.erb:  tls/certificate.pem
+  tls/key.pem.erb:          tls/key.pem
+  tls/ca.crt.erb:           tls/ca.crt
+
+consumes:
+  - name: juicefs_volume
+    type: juicefs_mount
+    optional: true
+
+properties:
+  juicefs.volume.name:
+    description: |
+      Name of the volume.  The juicefs_volume link supplies it, and this
+      property applies when the link gives no value.
+    default: ""
+
+  juicefs.metadata:
+    description: |
+      Metadata engine, as a hash with type (postgres or mysql), host, port,
+      database, user, password, and options.  The juicefs_volume link
+      supplies it, and this property applies when the link gives no value.
+      The password reaches JuiceFS as META_PASSWORD, and template rendering
+      fails when it is empty or when the options carry one.
+    default: {}
+
+  juicefs.storage:
+    description: |
+      Object store, as the hash that juicefs-volume publishes.  The job reads
+      only ca_cert, the PEM-encoded CA certificate that signed the object
+      store certificate, because a client reads the keys from the metadata
+      engine.  The juicefs_volume link supplies the CA, and this property
+      applies when the link gives none.
+    default: {}
+
+  juicefs.encryption.passphrase:
+    description: |
+      Passphrase of the volume's RSA key, which reaches JuiceFS as
+      JFS_RSA_PASSPHRASE.  The juicefs_volume link supplies it, and this
+      property applies when the link gives no value.  Leave it empty for an
+      unencrypted volume.
+    default: ""
+
+  juicefs.gateway.root_user:
+    description: |
+      S3 access key of the gateway (MINIO_ROOT_USER), at least 3
+      characters.  It is the only credential the gateway accepts.  Required.
+    example: gateway-admin
+
+  juicefs.gateway.root_password:
+    description: |
+      S3 secret key of the gateway (MINIO_ROOT_PASSWORD), at least 8
+      characters.  Required.
+
+  juicefs.gateway.port:
+    description: TCP port of the S3 API.
+    default: 9000
+
+  juicefs.gateway.bind_address:
+    description: |
+      Address the S3 API listens on.  Use :: to listen on IPv6.  The
+      post-start probe dials 127.0.0.1 when this is a wildcard address, and
+      the configured address otherwise.
+    default: 0.0.0.0
+
+  juicefs.gateway.metrics_address:
+    description: |
+      Address of the Prometheus metrics endpoint (--metrics), as HOST:PORT.
+      Every JuiceFS process on a VM needs its own port, because the upstream
+      default of 9567 collides.  The default keeps the endpoint on loopback,
+      so a scraper on another VM needs a routable address.  The volume mount
+      on the same VM needs a different port.
+    default: 127.0.0.1:9567
+
+  juicefs.gateway.tls.certificate:
+    description: |
+      PEM-encoded TLS certificate for the S3 API.  Set it together with
+      juicefs.gateway.tls.key, or omit both for plain HTTP.  Template
+      rendering fails when only one of the two is set.  The embedded MinIO
+      code reads public.crt and private.key from $HOME/.minio/certs, and
+      pre-start installs the pair there.
+    default: ""
+
+  juicefs.gateway.tls.key:
+    description: |
+      PEM-encoded TLS private key for the S3 API.  Set it together with
+      juicefs.gateway.tls.certificate, or omit both for plain HTTP.
+    default: ""
+
+  juicefs.gateway.tls.ca:
+    description: |
+      PEM-encoded CA that signed juicefs.gateway.tls.certificate.  Only the
+      post-start probe uses it, to verify the certificate by the address it
+      dials, which is 127.0.0.1 for a wildcard bind.  Without it the probe
+      skips verification.
+    default: ""
+
+  juicefs.gateway.multi_buckets:
+    description: |
+      Treat each top-level directory of the volume as a bucket
+      (--multi-buckets).  The volume is one bucket otherwise.
+    default: false
+
+  juicefs.gateway.bucket_name:
+    description: |
+      Bucket name to present in place of the volume name (--bucket-name).
+      Upstream ignores it when multi_buckets is on.
+    default: ""
+
+  juicefs.gateway.keep_etag:
+    description: Keep the ETag of uploaded objects (--keep-etag).
+    default: false
+
+  juicefs.gateway.domain:
+    description: |
+      Domain for virtual-host-style requests (--domain).  Leave it empty for
+      path-style requests only.
+    default: ""
+
+  juicefs.gateway.read_only:
+    description: Serve the volume read-only (--read-only).  It implies no background jobs.
+    default: false
+
+  juicefs.gateway.background_jobs:
+    description: |
+      Run the volume's background jobs, which are the trash expiry, the
+      garbage collection, and the metadata backup.  Keep exactly one client
+      per volume with this on.  Upstream's juicefs-volume job turns them on
+      by default, so the gateway leaves them off.  Turn them on here only
+      when juicefs-volume has them off.
+    default: false
+
+  juicefs.gateway.backup_meta:
+    description: |
+      Seconds between automatic metadata backups to the bucket's meta/
+      prefix.  Zero turns them off.  It applies only when background_jobs is
+      on.
+    default: 3600
+
+  juicefs.gateway.cache_size:
+    description: |
+      Size of the local data cache in MiB (--cache-size).  The cache lives
+      under /var/vcap/data/juicefs-gateway/cache on the ephemeral disk.  The
+      upstream default of 102400 would let the cache grow to 90 percent of
+      the disk, so this default is much smaller.
+    default: 1024
+
+  juicefs.gateway.buffer_size:
+    description: Size of the read and write buffer in MiB (--buffer-size).
+    default: 300
+
+  juicefs.gateway.extra_options:
+    description: |
+      Extra arguments for `juicefs gateway`, one list entry per word.  They
+      appear on the command line, so they must not hold secrets.
+    default: []
+
+  juicefs.gateway.volume_wait_secs:
+    description: |
+      How long the wrapper script waits for `juicefs status` to succeed
+      against the metadata engine before it gives up and exits, which is how
+      the gateway tolerates a first deploy whose volume is not formatted yet.
+      Zero checks once.  Keep post_start.timeout_secs above this value, so
+      that post-start outlasts the wait.
+    default: 180
+
+  juicefs.gateway.bpm.open_files:
+    description: BPM open_files ulimit for the juicefs-gateway process.
+    default: 65536
+
+  juicefs.gateway.post_start.timeout_secs:
+    description: |
+      How long post-start waits for the gateway to report ready and to
+      answer an authenticated ListBuckets request before it fails the start.
+      The wait for the volume counts against it.
+    default: 300

@@ -1,0 +1,6 @@
+<%
+  ca = ''
+  if_link('juicefs_volume') { |l| ca = l.p('juicefs.storage', {})['ca_cert'].to_s }
+  ca = p('juicefs.storage')['ca_cert'].to_s if ca.strip.empty?
+-%>
+<%= ca %>

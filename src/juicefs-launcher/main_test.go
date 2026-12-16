@@ -187,6 +187,82 @@ var _ = Describe("Launching JuiceFS", func() {
 			}
 		})
 	})
+	Describe("object store key rotation", func() {
+		const metaURL = "postgres://identity:@database.internal:5432/juicefs"
+		BeforeEach(func() {
+			cfg.Storage.Type = "s3"
+			cfg.Storage.Bucket = "https://objects.example.com/juicefs"
+			cfg.Storage.AccessKey = "new-account"
+			cfg.Storage.SecretKey = "new-secret"
+			cfg.Storage.SessionToken = "new-token"
+			cfg.Encryption.Passphrase = "rsa-passphrase"
+		})
+		It("applies the configured keys, storage, and bucket in one config command", func() {
+			Expect(launch("admin", "rotate-keys")).To(Succeed())
+			Expect(runner.RunCallCount()).To(Equal(1))
+			executable, args, env, ch := runner.RunArgsForCall(0)
+			Expect(executable).To(Equal("/var/vcap/packages/juicefs/bin/juicefs"))
+			Expect(args).To(Equal([]string{"--no-agent", "config", "--storage", "s3", "--bucket", "https://objects.example.com/juicefs", "--access-key", "new-account", "--secret-key", "new-secret", "--session-token", "new-token", metaURL}))
+			Expect(env).To(ContainElements("META_PASSWORD=db-secret", "JFS_RSA_PASSPHRASE=rsa-passphrase"))
+			Expect(ch).To(Equal((<-chan os.Signal)(signals)))
+		})
+		It("never passes --force, so JuiceFS tests the keys before it saves them", func() {
+			Expect(launch("admin", "rotate-keys")).To(Succeed())
+			_, args, _, _ := runner.RunArgsForCall(0)
+			Expect(args).NotTo(ContainElement("--force"))
+		})
+		It("clears a session token that the configuration no longer has", func() {
+			cfg.Storage.SessionToken = ""
+			Expect(launch("admin", "rotate-keys")).To(Succeed())
+			_, args, _, _ := runner.RunArgsForCall(0)
+			i := slices.Index(args, "--session-token")
+			Expect(i).To(BeNumerically(">=", 0))
+			Expect(args[i+1]).To(BeEmpty())
+		})
+		It("rotates the legacy WebDAV credentials", func() {
+			cfg.Storage = config{}.Storage
+			cfg.Blobstore.Hostname, cfg.Blobstore.Port = "blob", "4443"
+			cfg.Blobstore.User, cfg.Blobstore.Password = "juicefs", "blob-secret"
+			Expect(launch("admin", "rotate-keys")).To(Succeed())
+			_, args, _, _ := runner.RunArgsForCall(0)
+			Expect(args).To(Equal([]string{"--no-agent", "config", "--storage", "webdav", "--bucket", "https://blob:4443/admin/", "--access-key", "juicefs", "--secret-key", "blob-secret", "--session-token", "", metaURL}))
+		})
+		It("builds the same command on every run, so a repeat or an unchanged key is safe", func() {
+			Expect(launch("admin", "rotate-keys")).To(Succeed())
+			Expect(launch("admin", "rotate-keys")).To(Succeed())
+			Expect(runner.RunCallCount()).To(Equal(2))
+			_, first, _, _ := runner.RunArgsForCall(0)
+			_, second, _, _ := runner.RunArgsForCall(1)
+			Expect(second).To(Equal(first))
+		})
+		It("reports that the filesystem keeps its current keys when JuiceFS rejects the new ones", func() {
+			runner.RunReturns(errors.New("exit status 1"))
+			err := launch("admin", "rotate-keys")
+			Expect(err).To(MatchError("rotate-keys failed, so the filesystem keeps its current object store keys: juicefs config: exit status 1"))
+			Expect(err.Error()).NotTo(ContainSubstring("new-secret"))
+			Expect(err.Error()).NotTo(ContainSubstring("new-account"))
+		})
+		It("refuses arguments before running anything", func() {
+			Expect(launch("admin", "rotate-keys", "--force")).To(MatchError(ContainSubstring("admin rotate-keys takes no arguments")))
+			Expect(launch("admin", "rotate-keys", "--secret-key", "typed")).To(HaveOccurred())
+			Expect(runner.RunCallCount()).To(BeZero())
+		})
+		It("keeps the keys off the command line of format, mount, and the other operator commands", func() {
+			Expect(launch("format")).To(Succeed())
+			Expect(launch("mount")).To(Succeed())
+			Expect(launch("admin", "config")).To(Succeed())
+			Expect(launch("admin", "status")).To(Succeed())
+			Expect(launch("admin", "gc")).To(Succeed())
+			for call := 0; call < runner.RunCallCount(); call++ {
+				_, args, _, _ := runner.RunArgsForCall(call)
+				joined := strings.Join(args, " ")
+				Expect(joined).NotTo(ContainSubstring("new-account"))
+				Expect(joined).NotTo(ContainSubstring("new-secret"))
+				Expect(joined).NotTo(ContainSubstring("new-token"))
+				Expect(args).NotTo(ContainElements("--access-key", "--secret-key", "--session-token"))
+			}
+		})
+	})
 	Describe("block size and hash prefix", func() {
 		const metaURL = "postgres://identity:@database.internal:5432/juicefs"
 		size := func(n int) *int { return &n }
@@ -327,6 +403,16 @@ var _ = Describe("Launching JuiceFS", func() {
 			Expect(out.String()).NotTo(ContainSubstring("account"))
 			Expect(w.Close()).To(Succeed())
 			Expect(out.String()).To(Equal(strings.TrimSuffix(redacted, "\n")))
+		})
+		It("masks the old and new access keys in the changes juicefs config reports", func() {
+			// juicefs config prints each changed setting after it saves it,
+			// with the access key in the clear and the secrets as "updated".
+			var out bytes.Buffer
+			w := newRedactingWriter(&out)
+			_, err := w.Write([]byte("   storage: webdav -> s3\naccess-key: old-account -> new-account\nsecret-key: updated\nsession-token: updated\n"))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(w.Close()).To(Succeed())
+			Expect(out.String()).To(Equal("   storage: webdav -> s3\naccess-key: removed -> removed\nsecret-key: updated\nsession-token: updated\n"))
 		})
 		It("masks the output of juicefs format and admin commands, and passes mounts through untouched", func() {
 			var stdout, stderr bytes.Buffer

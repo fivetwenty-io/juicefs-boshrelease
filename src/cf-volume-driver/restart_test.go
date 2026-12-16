@@ -38,16 +38,25 @@ func callHandler(handler http.HandlerFunc, body any) map[string]any {
 func uniqueName(volumeID, container string) string { return volumeID + "_" + container }
 
 // mountClients hands out a fresh fake JuiceFS client for every mount. Each
-// client exits when it receives SIGTERM or is killed.
+// client exits when it is killed, and when it receives SIGTERM unless
+// ignoreTerm is set, in which case it waits for release.
 type mountClients struct {
-	mu      sync.Mutex
-	started []*fakes.FakeProcess
+	mu         sync.Mutex
+	started    []*fakes.FakeProcess
+	exits      []chan error
+	ignoreTerm bool
 }
 
 func (c *mountClients) New(string, ...string) process.Process {
 	child, exit := &fakes.FakeProcess{}, make(chan error, 1)
 	child.WaitStub = func() error { return <-exit }
+	c.mu.Lock()
+	ignoreTerm := c.ignoreTerm
+	c.mu.Unlock()
 	child.SignalStub = func(os.Signal) error {
+		if ignoreTerm {
+			return nil
+		}
 		select {
 		case exit <- nil:
 		default:
@@ -64,7 +73,19 @@ func (c *mountClients) New(string, ...string) process.Process {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.started = append(c.started, child)
+	c.exits = append(c.exits, exit)
 	return child
+}
+
+// release makes client i exit as if it had finished unmounting.
+func (c *mountClients) release(i int) {
+	c.mu.Lock()
+	exit := c.exits[i]
+	c.mu.Unlock()
+	select {
+	case exit <- nil:
+	default:
+	}
 }
 
 func (c *mountClients) client(i int) *fakes.FakeProcess {

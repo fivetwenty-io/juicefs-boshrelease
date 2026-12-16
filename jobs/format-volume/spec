@@ -5,6 +5,7 @@ templates:
   run.erb: bin/run
   config.json.erb: config/config.json
   webdav-ca.crt.erb: config/webdav-ca.crt
+  encryption-rsa-key.pem.erb: config/encryption-rsa-key.pem
 packages:
 - juicefs
 - juicefs-launcher
@@ -38,3 +39,12 @@ properties:
     description: Default upload bandwidth limit of every client of the filesystem in Mbps, a non-negative integer. 0 removes the limit. Applied to new and existing filesystems. Unset leaves the limit of an existing filesystem as it is.
   juicefs.volume.download_limit_mbps:
     description: Default download bandwidth limit of every client of the filesystem in Mbps, a non-negative integer. 0 removes the limit. Applied to new and existing filesystems. Unset leaves the limit of an existing filesystem as it is.
+  juicefs.encryption.rsa_key:
+    description: PEM RSA private key that encrypts the object store data of a new filesystem at rest. Format stores the key in the metadata, so every client needs only the passphrase. An existing filesystem keeps the encryption it was formatted with, because JuiceFS cannot change it, and the launcher logs one line when this property asks for encryption the filesystem does not have. Empty leaves a new filesystem unencrypted.
+    default: ""
+  juicefs.encryption.algo:
+    description: Encryption algorithm of a new filesystem with juicefs.encryption.rsa_key, aes256gcm-rsa or chacha20-rsa. An existing filesystem keeps the algorithm it was formatted with.
+    default: aes256gcm-rsa
+  juicefs.encryption.passphrase:
+    description: Passphrase of the encrypted RSA key, passed to JuiceFS only through the JFS_RSA_PASSPHRASE environment variable. Required when juicefs.encryption.rsa_key is encrypted, and must match the passphrase of every mounter of the filesystem. Losing it makes an encrypted filesystem unreadable.
+    default: ""

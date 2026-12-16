@@ -393,6 +393,33 @@ start with `--no-bgjob`:
 JuiceFS coordinates the jobs between clients, so leaving them on in more places
 does no damage, but it moves that work onto the cells.
 
+### Encryption at rest
+
+JuiceFS can encrypt every block it writes to the object store. Format stores the
+RSA private key in the metadata of a new filesystem, and every client decrypts
+that key with its passphrase before it reads or writes data. Set these
+properties on `juicefs-volume`, or on the `format-volume` errand if you use it
+to initialize the filesystem:
+
+| Property | Default | Purpose |
+| --- | --- | --- |
+| `juicefs.encryption.rsa_key` | `""` | PEM RSA private key for a new filesystem, preferably encrypted with a passphrase. Empty leaves a new filesystem unencrypted. |
+| `juicefs.encryption.algo` | `aes256gcm-rsa` | Algorithm of a new filesystem, `aes256gcm-rsa` or `chacha20-rsa`. |
+| `juicefs.encryption.passphrase` | `""` | Passphrase of the key, required when the key is encrypted. |
+
+The job renders the key to `config/encryption-rsa-key.pem`, and the launcher
+passes only that path to `juicefs format`. It gives the passphrase to every
+`juicefs` run through the `JFS_RSA_PASSPHRASE` environment variable, so neither
+secret appears on a command line or in a log. The provider `juicefs-volume`
+shares the passphrase over the `juicefs_mount` link, and every linked mounter
+and `juicefs-volume-driver` takes it from there, so set it only on the provider.
+
+JuiceFS cannot add, remove, or change encryption on an existing filesystem. When
+the key asks for encryption that an existing filesystem does not have, or for
+another algorithm, the launcher writes one line to `initialize.stderr.log` and
+carries on. Keep the passphrase with your other credentials, because losing it
+makes an encrypted filesystem unreadable, and changing it stops every mount.
+
 [Returning JuiceFS space to the object store](docs/space-reclamation.md) explains
 each setting, what deprovisioning frees, and how to check trash and run
 `juicefs gc` from the broker VM.

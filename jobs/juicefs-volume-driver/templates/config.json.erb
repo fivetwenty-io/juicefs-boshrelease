@@ -18,4 +18,7 @@
     storage: volume.p('juicefs.storage').merge('caFile' => '/var/vcap/jobs/juicefs-volume-driver/config/webdav-ca.crt'),
     volume: {name: volume.p('juicefs.volume.name'), mountPoint: p('juicefs.driver.mount_root'), cacheDir: p('juicefs.driver.cache_root'), cacheSizeMiB: cache_size_mib, subdir: '', allSquash: all_squash, noBGJob: !background_jobs}
   }
+  # Every client of an encrypted filesystem needs the passphrase of its key.
+  passphrase = volume.p('juicefs.encryption.passphrase', '')
+  config[:encryption] = {passphrase: passphrase} unless passphrase.empty?
 %><%= JSON.generate(config) %>

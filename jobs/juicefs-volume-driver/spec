@@ -19,7 +19,7 @@ consumes:
   optional: true
 - name: juicefs_volume
   type: juicefs_mount
-  properties: [juicefs.volume.name, juicefs.metadata, juicefs.storage]
+  properties: [juicefs.volume.name, juicefs.metadata, juicefs.storage, juicefs.encryption.passphrase]
 properties:
   juicefs.driver.listen_port:
     description: Loopback TCP port of the driver HTTP API and of the address published to Diego in the volman spec file. Must not collide with another volume driver or service listening on the cell's loopback interface. Must be an integer from 1 to 65535.

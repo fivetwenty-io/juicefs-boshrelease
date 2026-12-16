@@ -7,6 +7,7 @@ templates:
   ctl.erb: bin/ctl
   mount.erb: bin/mount
   webdav-ca.crt.erb: config/webdav-ca.crt
+  encryption-rsa-key.pem.erb: config/encryption-rsa-key.pem
 packages:
 - juicefs
 - juicefs-launcher
@@ -19,6 +20,7 @@ provides:
   - juicefs.volume.mount_point
   - juicefs.metadata
   - juicefs.storage
+  - juicefs.encryption.passphrase
 consumes:
 - name: azure_postgres_proxy
   type: azure_postgres_proxy
@@ -59,6 +61,15 @@ properties:
     description: Default upload bandwidth limit of every client of the filesystem in Mbps (juicefs config --upload-limit), a non-negative integer. 0 removes the limit. Applied by the instance that initializes the filesystem, to new and existing filesystems alike. Unset leaves the limit of an existing filesystem as it is.
   juicefs.volume.download_limit_mbps:
     description: Default download bandwidth limit of every client of the filesystem in Mbps (juicefs config --download-limit), a non-negative integer. 0 removes the limit. Applied by the instance that initializes the filesystem, to new and existing filesystems alike. Unset leaves the limit of an existing filesystem as it is.
+  juicefs.encryption.rsa_key:
+    description: PEM RSA private key that encrypts the object store data of a new filesystem at rest (juicefs format --encrypt-rsa-key). Format stores the key in the metadata, so later runs and other clients need only the passphrase. Applied by the instance that initializes the filesystem. An existing filesystem keeps the encryption it was formatted with, because JuiceFS cannot change it, and the launcher logs one line on start when this property asks for encryption the filesystem does not have. Empty leaves a new filesystem unencrypted.
+    default: ""
+  juicefs.encryption.algo:
+    description: Encryption algorithm of a new filesystem with juicefs.encryption.rsa_key (juicefs format --encrypt-algo), aes256gcm-rsa or chacha20-rsa. An existing filesystem keeps the algorithm it was formatted with.
+    default: aes256gcm-rsa
+  juicefs.encryption.passphrase:
+    description: Passphrase of the encrypted RSA key, which every client of an encrypted filesystem needs. The launcher gives it to JuiceFS only through the JFS_RSA_PASSPHRASE environment variable. Required when juicefs.encryption.rsa_key is encrypted. A mounter that consumes juicefs_volume takes it from the link instead, and the provider shares it with every consumer. Losing it makes an encrypted filesystem unreadable.
+    default: ""
   juicefs.volume.background_jobs:
     description: Run the JuiceFS client background jobs on this mount. They expire trash, free delayed and leaked slices, finish deletes that other clients left pending, and clean up stale sessions. Keep it on for exactly one long-running mount, which is normally this one, and leave it off on the cell driver (juicefs.driver.background_jobs). Off passes --no-bgjob.
     default: true

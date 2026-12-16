@@ -77,6 +77,15 @@ type config struct {
 		// cleanup, and stale session cleanup) for a mount that must not own them.
 		NoBGJob bool `json:"noBGJob"`
 	} `json:"volume"`
+	// Encryption is the encryption at rest of the object store data. Format
+	// stores the RSA key from RSAKeyFile in the metadata of a new filesystem,
+	// and every client decrypts it with Passphrase, which the launcher passes
+	// only through the JFS_RSA_PASSPHRASE environment variable.
+	Encryption struct {
+		RSAKeyFile string `json:"rsaKeyFile"`
+		Algo       string `json:"algo"`
+		Passphrase string `json:"passphrase"`
+	} `json:"encryption"`
 }
 
 // maxTrashDays keeps the retention far below the point where JuiceFS's
@@ -85,6 +94,9 @@ const maxTrashDays = 36500
 
 // compressions are the algorithms JuiceFS accepts for format --compress.
 var compressions = []string{"lz4", "zstd", "none"}
+
+// encryptAlgos are the algorithms JuiceFS accepts for format --encrypt-algo.
+var encryptAlgos = []string{"aes256gcm-rsa", "chacha20-rsa"}
 
 // maxCapacityGiB keeps the capacity quota in bytes within a signed 64-bit integer.
 const maxCapacityGiB = math.MaxInt64 >> 30
@@ -115,6 +127,14 @@ func formatSettings(cfg config) error {
 	}
 	if limit := cfg.Volume.DownloadLimitMbps; limit != nil && *limit < 0 {
 		return fmt.Errorf("invalid download limit %d Mbps: want 0 or more", *limit)
+	}
+	if algo := cfg.Encryption.Algo; algo != "" {
+		if !slices.Contains(encryptAlgos, algo) {
+			return fmt.Errorf("invalid encryption algorithm %q: want aes256gcm-rsa or chacha20-rsa", algo)
+		}
+		if cfg.Encryption.RSAKeyFile == "" {
+			return fmt.Errorf("encryption algorithm %q needs an RSA key file", algo)
+		}
 	}
 	return nil
 }
@@ -150,6 +170,14 @@ func formatCommands(cfg config, metaURL string) ([][]string, error) {
 	converge := []string{"--storage", cfg.Storage.Type, "--bucket", cfg.Storage.Bucket}
 	if cfg.Volume.TrashDays != nil {
 		converge = append(converge, "--trash-days", strconv.Itoa(*cfg.Volume.TrashDays))
+	}
+	// JuiceFS reads the key from the file and the passphrase from the
+	// environment, so neither appears on the command line.
+	if cfg.Encryption.RSAKeyFile != "" {
+		format = append(format, "--encrypt-rsa-key", cfg.Encryption.RSAKeyFile)
+		if cfg.Encryption.Algo != "" {
+			format = append(format, "--encrypt-algo", cfg.Encryption.Algo)
+		}
 	}
 	if cfg.Volume.CapacityGiB != nil {
 		capacity := strconv.FormatInt(*cfg.Volume.CapacityGiB, 10)
@@ -239,8 +267,12 @@ func normalizeCompression(value string) string {
 // formatOnly reports whether the configuration sets anything that JuiceFS
 // applies only when it creates a filesystem.
 func formatOnly(cfg config) bool {
-	return cfg.Volume.Compression != "" || cfg.Volume.BlockSizeKiB != nil || cfg.Volume.HashPrefix != nil
+	return cfg.Volume.Compression != "" || cfg.Volume.BlockSizeKiB != nil || cfg.Volume.HashPrefix != nil || cfg.Encryption.RSAKeyFile != ""
 }
+
+// defaultEncryptAlgo is the algorithm JuiceFS picks when format has no
+// --encrypt-algo.
+const defaultEncryptAlgo = "aes256gcm-rsa"
 
 // reportDrift logs one line when a configured setting differs from the one the
 // filesystem was formatted with.
@@ -265,6 +297,10 @@ func reportFormatDrift(runner command.Runner, cfg config, metaURL string, env []
 		Compression string
 		BlockSize   int
 		HashPrefix  bool
+		// JuiceFS shows a stored key as "removed", and stores an algorithm
+		// even for a filesystem without encryption.
+		EncryptKey  string
+		EncryptAlgo string
 	}
 	if err := json.Unmarshal(output, &stored); err != nil {
 		log.Printf("cannot compare format settings with the existing filesystem: decode juicefs config output: %v", err)
@@ -278,6 +314,16 @@ func reportFormatDrift(runner command.Runner, cfg config, metaURL string, env []
 	}
 	if prefix := cfg.Volume.HashPrefix; prefix != nil {
 		reportDrift("hash prefix", strconv.FormatBool(*prefix), strconv.FormatBool(stored.HashPrefix))
+	}
+	if cfg.Encryption.RSAKeyFile != "" {
+		configured, existing := cfg.Encryption.Algo, "none"
+		if configured == "" {
+			configured = defaultEncryptAlgo
+		}
+		if stored.EncryptKey != "" {
+			existing = stored.EncryptAlgo
+		}
+		reportDrift("encryption", configured, existing)
 	}
 }
 
@@ -504,6 +550,10 @@ func runWith(mode, configPath string, runner command.Runner, signals <-chan os.S
 		return err
 	}
 	env = append(env, "META_PASSWORD="+cfg.Metadata.Password, "ACCESS_KEY="+cfg.Storage.AccessKey, "SECRET_KEY="+cfg.Storage.SecretKey, "SESSION_TOKEN="+cfg.Storage.SessionToken)
+	// Every client of an encrypted filesystem decrypts the stored RSA key with
+	// this passphrase, so every mode passes it, and an empty one replaces any
+	// inherited value.
+	env = append(env, "JFS_RSA_PASSPHRASE="+cfg.Encryption.Passphrase)
 	// The release owns its default trust roots rather than relying on stemcell files.
 	env = append(env, "SSL_CERT_FILE=/var/vcap/packages/ca-certificates/certs/ca-certificates.crt", "SSL_CERT_DIR=/var/vcap/packages/ca-certificates/no-system-certs")
 	if cfg.Storage.CACert != "" && cfg.Storage.CAFile != "" {

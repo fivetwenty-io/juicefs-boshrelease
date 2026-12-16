@@ -67,6 +67,12 @@ type config struct {
 		// quota. Without them, the launcher leaves the quotas to JuiceFS.
 		CapacityGiB *int64 `json:"capacityGiB"`
 		Inodes      *int64 `json:"inodes"`
+		// UploadLimitMbps and DownloadLimitMbps are the default bandwidth
+		// limits of every client, which config converges on the filesystem.
+		// Zero removes a limit. Without them, the launcher leaves the limits
+		// to JuiceFS.
+		UploadLimitMbps   *int64 `json:"uploadLimitMbps"`
+		DownloadLimitMbps *int64 `json:"downloadLimitMbps"`
 		// NoBGJob turns off the client's background jobs (trash expiry, slice
 		// cleanup, and stale session cleanup) for a mount that must not own them.
 		NoBGJob bool `json:"noBGJob"`
@@ -104,13 +110,19 @@ func formatSettings(cfg config) error {
 	if inodes := cfg.Volume.Inodes; inodes != nil && *inodes < 0 {
 		return fmt.Errorf("invalid inodes %d: want 0 or more", *inodes)
 	}
+	if limit := cfg.Volume.UploadLimitMbps; limit != nil && *limit < 0 {
+		return fmt.Errorf("invalid upload limit %d Mbps: want 0 or more", *limit)
+	}
+	if limit := cfg.Volume.DownloadLimitMbps; limit != nil && *limit < 0 {
+		return fmt.Errorf("invalid download limit %d Mbps: want 0 or more", *limit)
+	}
 	return nil
 }
 
 // formatCommands returns the juicefs runs that initialize a filesystem.
 // format --no-update creates a missing filesystem with the configured
 // settings, and does nothing to an existing one. config then brings the
-// retention and quotas of an existing filesystem to the configured values, and
+// retention, quotas, and bandwidth limits to the configured values, and
 // prints "Nothing changed." when they already match. --yes answers the prompts
 // that JuiceFS shows when trash is turned off or a quota is below current
 // usage, because the launcher has no terminal.
@@ -146,6 +158,14 @@ func formatCommands(cfg config, metaURL string) ([][]string, error) {
 		inodes := strconv.FormatInt(*cfg.Volume.Inodes, 10)
 		format = append(format, "--inodes", inodes)
 		converge = append(converge, "--inodes", inodes)
+	}
+	// format has no bandwidth options, so config applies them to new and
+	// existing filesystems alike.
+	if cfg.Volume.UploadLimitMbps != nil {
+		converge = append(converge, "--upload-limit", strconv.FormatInt(*cfg.Volume.UploadLimitMbps, 10))
+	}
+	if cfg.Volume.DownloadLimitMbps != nil {
+		converge = append(converge, "--download-limit", strconv.FormatInt(*cfg.Volume.DownloadLimitMbps, 10))
 	}
 	commands := [][]string{append(format, metaURL, cfg.Volume.Name)}
 	if len(converge) > 0 {

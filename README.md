@@ -53,7 +53,7 @@ updates. The mount initializes missing filesystem metadata in its supervised lau
 on `spec.bootstrap` when `juicefs.volume.initialize` is enabled.
 `juicefs format --no-update` leaves existing filesystems unchanged, and
 `juicefs config` then brings only their trash retention and any configured
-quotas to the job properties. Backend errors fail startup.
+quotas and bandwidth limits to the job properties. Backend errors fail startup.
 
 The default CF runtime-config adds the volume driver to upstream cf-deployment's
 `diego-cell` group; an instant-bosh compatibility variant targets its consolidated
@@ -363,6 +363,8 @@ retention period. Set these properties on `juicefs-volume`, or on the
 | `juicefs.volume.hash_prefix` | `false` | Adds a hash prefix to the object names of a new filesystem, for object stores that shard by key prefix. An existing filesystem keeps its own. |
 | `juicefs.volume.capacity_gib` | unset | Hard quota on the space of the whole filesystem in GiB. `0` removes it. When set, it applies to new and existing filesystems on every start. |
 | `juicefs.volume.inodes` | unset | Hard quota on the number of files and directories. `0` removes it. When set, it applies to new and existing filesystems on every start. |
+| `juicefs.volume.upload_limit_mbps` | unset | Default upload bandwidth limit of every client in Mbps. `0` removes it. When set, it applies to new and existing filesystems on every start. |
+| `juicefs.volume.download_limit_mbps` | unset | Default download bandwidth limit of every client in Mbps. `0` removes it. When set, it applies to new and existing filesystems on every start. |
 
 When the configured compression, block size, or hash prefix differs from the one
 an existing filesystem was formatted with, the launcher writes one line that

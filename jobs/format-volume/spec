@@ -1,6 +1,6 @@
 ---
 name: format-volume
-description: Initializes the JuiceFS metadata and WebDAV objects once; later runs change only the trash retention and the quotas that are set on an existing volume.
+description: Initializes the JuiceFS metadata and WebDAV objects once; later runs change only the trash retention and the quotas and bandwidth limits that are set on an existing volume.
 templates:
   run.erb: bin/run
   config.json.erb: config/config.json
@@ -34,3 +34,7 @@ properties:
     description: Hard quota on the space of the whole filesystem in GiB, an integer from 0 to 8589934591. 0 removes the quota. Applied to new and existing filesystems. Unset leaves the quota of an existing filesystem as it is.
   juicefs.volume.inodes:
     description: Hard quota on the number of files and directories in the whole filesystem, a non-negative integer. 0 removes the quota. Applied to new and existing filesystems. Unset leaves the quota of an existing filesystem as it is.
+  juicefs.volume.upload_limit_mbps:
+    description: Default upload bandwidth limit of every client of the filesystem in Mbps, a non-negative integer. 0 removes the limit. Applied to new and existing filesystems. Unset leaves the limit of an existing filesystem as it is.
+  juicefs.volume.download_limit_mbps:
+    description: Default download bandwidth limit of every client of the filesystem in Mbps, a non-negative integer. 0 removes the limit. Applied to new and existing filesystems. Unset leaves the limit of an existing filesystem as it is.

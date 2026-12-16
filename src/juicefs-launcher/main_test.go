@@ -269,6 +269,44 @@ var _ = Describe("Launching JuiceFS", func() {
 			Expect(launch("format")).To(Succeed())
 		})
 	})
+	Describe("bandwidth limits", func() {
+		const metaURL = "postgres://identity:@database.internal:5432/juicefs"
+		limit := func(n int64) *int64 { return &n }
+		It("converges them with config only, because format has no such options", func() {
+			cfg.Volume.UploadLimitMbps = limit(100)
+			cfg.Volume.DownloadLimitMbps = limit(0)
+			Expect(launch("format")).To(Succeed())
+			Expect(runner.RunCallCount()).To(Equal(2))
+			_, args, _, _ := runner.RunArgsForCall(0)
+			Expect(args).NotTo(ContainElement("--upload-limit"))
+			Expect(args).NotTo(ContainElement("--download-limit"))
+			_, args, _, _ = runner.RunArgsForCall(1)
+			Expect(args).To(Equal([]string{"--no-agent", "config", "--upload-limit", "100", "--download-limit", "0", "--yes", metaURL}))
+		})
+		It("leaves the limits of an existing filesystem alone when the configuration omits them", func() {
+			Expect(launch("format")).To(Succeed())
+			Expect(runner.RunCallCount()).To(Equal(1))
+		})
+		It("reads both limits from the rendered configuration and leaves them out of mounts", func() {
+			Expect(os.WriteFile(path, []byte(`{"metadata":{"type":"postgres","host":"database.internal","user":"identity","database":"juicefs"},"storage":{"type":"wasb","bucket":"https://container.blob.core.windows.net","access_key":"account"},"volume":{"name":"volume","mountPoint":"/mount","uploadLimitMbps":8,"downloadLimitMbps":9}}`), 0600)).To(Succeed())
+			Expect(runWith("format", path, runner, signals, nil)).To(Succeed())
+			_, args, _, _ := runner.RunArgsForCall(1)
+			Expect(args).To(ContainElements("--upload-limit", "8", "--download-limit", "9"))
+			Expect(runWith("mount", path, runner, signals, func() error { return nil })).To(Succeed())
+			_, args, _, _ = runner.RunArgsForCall(2)
+			Expect(args).NotTo(ContainElement("--upload-limit"))
+			Expect(args).NotTo(ContainElement("--download-limit"))
+		})
+		DescribeTable("rejects negative limits before running anything", func(upload, download *int64, message string) {
+			cfg.Volume.UploadLimitMbps = upload
+			cfg.Volume.DownloadLimitMbps = download
+			Expect(launch("format")).To(MatchError(message))
+			Expect(runner.RunCallCount()).To(BeZero())
+		},
+			Entry("upload", limit(-1), nil, "invalid upload limit -1 Mbps: want 0 or more"),
+			Entry("download", nil, limit(-1), "invalid download limit -1 Mbps: want 0 or more"),
+		)
+	})
 	Describe("background jobs", func() {
 		It("turns them off for a mount that does not own them", func() {
 			cfg.Volume.CacheSizeMiB = 1024

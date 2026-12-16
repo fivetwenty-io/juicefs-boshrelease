@@ -1,0 +1,143 @@
+#!/bin/bash
+set -eu
+<%
+  shq = lambda { |s| "'" + s.to_s.gsub("'") { "'\\''" } + "'" }
+
+  # Values come from the juicefs_volume link when a job in this deployment
+  # provides one, and from this job's own properties otherwise. The link wins
+  # for every property that it gives a value.
+  linked = {}
+  if_link('juicefs_volume') do |l|
+    { 'juicefs.volume.name' => '', 'juicefs.metadata' => {} }.each { |key, empty| linked[key] = l.p(key, empty) }
+  end
+  pick = lambda do |key|
+    v = linked[key]
+    v.nil? || v.empty? ? p(key) : v
+  end
+
+  volume_name = pick.call('juicefs.volume.name').to_s.strip
+  if volume_name.empty?
+    raise 'juicefs.volume.name is not set, and this job has no juicefs_volume link to supply it. Set the property, or deploy upstream\'s juicefs-volume job in this deployment.'
+  end
+  unless volume_name =~ /\A[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\z/
+    raise "juicefs.volume.name #{volume_name.inspect} is not a valid volume name. Use 3 to 63 lowercase letters, digits, and hyphens, starting and ending with a letter or digit."
+  end
+
+  # The same URL that upstream's launcher builds. It carries no password,
+  # because the password reaches JuiceFS as META_PASSWORD.
+  metadata = pick.call('juicefs.metadata')
+  if metadata.empty?
+    raise 'juicefs.metadata is not set, and this job has no juicefs_volume link to supply it. Set the property, or deploy upstream\'s juicefs-volume job in this deployment.'
+  end
+  type = metadata['type'].to_s
+  unless %w[postgres mysql].include?(type)
+    raise "juicefs.metadata.type #{type.inspect} is not supported. Use postgres or mysql."
+  end
+  host, user, database = %w[host user database].map do |key|
+    value = metadata[key].to_s.strip
+    raise "juicefs.metadata.#{key} is required" if value.empty?
+    value
+  end
+  port = metadata['port'].to_i
+  port = (type == 'mysql' ? 3306 : 5432) if port.zero?
+  raise "juicefs.metadata.port #{port} is not a port number" unless port.between?(1, 65535)
+  options = metadata['options'].to_s
+  if options =~ /(\A|&)password=/i
+    raise 'juicefs.metadata.options contains a password. Remove it and set juicefs.metadata.password, because the URL appears on process command lines.'
+  end
+  hostport = host.include?(':') && !host.start_with?('[') ? "[#{host}]:#{port}" : "#{host}:#{port}"
+  if type == 'mysql'
+    if user =~ %r{[:@/()]} || database =~ %r{[?/#]}
+      raise 'juicefs.metadata.user or juicefs.metadata.database is not valid for MySQL'
+    end
+    meta_url = "mysql://#{user}:@(#{hostport})/#{database}"
+  else
+    meta_url = "postgres://#{ERB::Util.url_encode(user)}:@#{hostport}/#{ERB::Util.url_encode(database)}"
+  end
+  meta_url += "?#{options}" unless options.empty?
+-%>
+<%
+  cert_set = p('juicefs.webdav.tls.certificate', '').to_s.strip != ''
+  key_set  = p('juicefs.webdav.tls.key', '').to_s.strip != ''
+  if cert_set != key_set
+    raise "#{cert_set ? 'juicefs.webdav.tls.certificate' : 'juicefs.webdav.tls.key'} is set but #{cert_set ? 'juicefs.webdav.tls.key' : 'juicefs.webdav.tls.certificate'} is not. Set both halves of the key pair for TLS, or neither for plain HTTP."
+  end
+-%>
+<%
+  bind = p('juicefs.webdav.bind_address').to_s
+  bind = "[#{bind}]" if bind.include?(':') && !bind.start_with?('[')
+  address = "#{bind}:#{Integer(p('juicefs.webdav.port'))}"
+  background = p('juicefs.webdav.background_jobs') && !p('juicefs.webdav.read_only')
+
+  volume_wait = Integer(p('juicefs.webdav.volume_wait_secs'))
+  raise 'juicefs.webdav.volume_wait_secs must not be negative' if volume_wait.negative?
+-%>
+
+# Wrapper for bpm.  It loads the secrets from the environment file and
+# replaces itself with the WebDAV server, so the secrets never reach a
+# command line.  --no-agent is a global flag that turns off the pprof
+# listener.
+#
+# Upstream's juicefs-volume formats the volume inside its own monit start,
+# and every pre-start finishes before monit starts any process, so on a first
+# deploy this process can run before the volume exists.  The wrapper waits
+# for `juicefs status` to succeed, within a bounded time, and only then
+# starts the server.  It discards the status output, because the output
+# names the object store settings of the volume.
+
+DATA_DIR=/var/vcap/data/juicefs-webdav
+export HOME="${DATA_DIR}/home"
+META_URL=<%= shq.call(meta_url) %>
+VOLUME_WAIT_SECS=<%= volume_wait %>
+
+# shellcheck disable=SC1091
+. /var/vcap/jobs/juicefs-webdav/config/env.sh
+
+wait_for_volume() {
+  local deadline=$((SECONDS + VOLUME_WAIT_SECS)) code=0 told=0
+  while true; do
+    code=0
+    timeout 30 /var/vcap/packages/juicefs/bin/juicefs --no-agent status "${META_URL}" >/dev/null 2>&1 || code=$?
+    if [ "${code}" -eq 0 ]; then
+      return 0
+    fi
+    if (( SECONDS >= deadline )); then
+      echo "juicefs-webdav: the volume <%= volume_name %> did not appear within ${VOLUME_WAIT_SECS} seconds, and juicefs status exited with ${code}" >&2
+      return 1
+    fi
+    if [ "${told}" -eq 0 ]; then
+      echo "juicefs-webdav: the volume <%= volume_name %> is not ready (juicefs status exited with ${code}), so the server waits for up to ${VOLUME_WAIT_SECS} seconds"
+      told=1
+    fi
+    sleep 5
+  done
+}
+
+wait_for_volume || exit 1
+
+ARGS=(
+  --no-agent
+  webdav
+  --no-usage-report
+  --metrics <%= shq.call(p('juicefs.webdav.metrics_address')) %>
+  --cache-dir "${DATA_DIR}/cache"
+  --cache-size <%= Integer(p('juicefs.webdav.cache_size')) %>
+  --buffer-size <%= Integer(p('juicefs.webdav.buffer_size')) %>
+<% if background -%>
+  --backup-meta <%= Integer(p('juicefs.webdav.backup_meta')) %>s
+<% else -%>
+  --no-bgjob
+<% end -%>
+<% if p('juicefs.webdav.read_only') -%>
+  --read-only
+<% end -%>
+<% if cert_set -%>
+  --cert-file /var/vcap/data/juicefs-webdav/tls/server.crt
+  --key-file /var/vcap/data/juicefs-webdav/tls/server.key
+<% end -%>
+<% Array(p('juicefs.webdav.extra_options')).each do |opt| -%>
+  <%= shq.call(opt) %>
+<% end -%>
+)
+
+exec /var/vcap/packages/juicefs/bin/juicefs "${ARGS[@]}" "${META_URL}" <%= shq.call(address) %>

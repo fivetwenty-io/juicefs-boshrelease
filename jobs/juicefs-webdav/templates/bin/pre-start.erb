@@ -1,0 +1,47 @@
+#!/bin/bash
+set -eu
+<%
+  # The CA comes from the juicefs_volume link when a job in this deployment
+  # provides one, and from this job's own properties otherwise.
+  store_ca = ''
+  if_link('juicefs_volume') { |l| store_ca = l.p('juicefs.storage', {})['ca_cert'].to_s }
+  store_ca = p('juicefs.storage')['ca_cert'].to_s if store_ca.strip.empty?
+  ca_set = store_ca.include?('BEGIN CERTIFICATE')
+-%>
+<%
+  cert_set = p('juicefs.webdav.tls.certificate', '').to_s.strip != ''
+  key_set  = p('juicefs.webdav.tls.key', '').to_s.strip != ''
+  if cert_set != key_set
+    raise "#{cert_set ? 'juicefs.webdav.tls.certificate' : 'juicefs.webdav.tls.key'} is set but #{cert_set ? 'juicefs.webdav.tls.key' : 'juicefs.webdav.tls.certificate'} is not. Set both halves of the key pair for TLS, or neither for plain HTTP."
+  end
+-%>
+
+JOB_DIR=/var/vcap/jobs/juicefs-webdav
+DATA_DIR=/var/vcap/data/juicefs-webdav
+TLS_DIR="${DATA_DIR}/tls"
+
+install -d -o vcap -g vcap -m 0750 "${DATA_DIR}" "${DATA_DIR}/home" "${DATA_DIR}/cache"
+
+# Rebuild the TLS directory on every start, so that it holds exactly what
+# this deploy rendered.
+rm -rf "${TLS_DIR}"
+<% if cert_set -%>
+install -d -o vcap -g vcap -m 0700 "${TLS_DIR}"
+install -o vcap -g vcap -m 0644 "${JOB_DIR}/tls/certificate.pem" "${TLS_DIR}/server.crt"
+install -o vcap -g vcap -m 0600 "${JOB_DIR}/tls/key.pem"         "${TLS_DIR}/server.key"
+<% end -%>
+
+<% if ca_set -%>
+# SSL_CERT_FILE replaces the system roots, so the bundle holds both the
+# stemcell trust store and the object store CA.
+rm -f "${DATA_DIR}/ca-bundle.crt"
+if [ -r /etc/ssl/certs/ca-certificates.crt ]; then
+  cat /etc/ssl/certs/ca-certificates.crt "${JOB_DIR}/tls/store-ca.crt" >"${DATA_DIR}/ca-bundle.crt"
+else
+  cat "${JOB_DIR}/tls/store-ca.crt" >"${DATA_DIR}/ca-bundle.crt"
+fi
+chown vcap:vcap "${DATA_DIR}/ca-bundle.crt"
+chmod 0644 "${DATA_DIR}/ca-bundle.crt"
+<% end -%>
+
+exit 0

@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -151,6 +153,69 @@ var _ = Describe("Launching JuiceFS", func() {
 			Expect(runner.RunCallCount()).To(Equal(1))
 		})
 	})
+	Describe("block size and hash prefix", func() {
+		const metaURL = "postgres://identity:@database.internal:5432/juicefs"
+		size := func(n int) *int { return &n }
+		flag := func(b bool) *bool { return &b }
+		It("formats a new filesystem with them and leaves them out of every other run", func() {
+			cfg.Volume.BlockSizeKiB = size(1024)
+			cfg.Volume.HashPrefix = flag(true)
+			runner.OutputReturns([]byte(`{"BlockSize":1024,"HashPrefix":true}`), nil)
+			Expect(launch("format")).To(Succeed())
+			Expect(runner.RunCallCount()).To(Equal(1))
+			_, args, _, _ := runner.RunArgsForCall(0)
+			Expect(args).To(Equal([]string{"--no-agent", "format", "--no-update", "--storage", "wasb", "--bucket", cfg.Storage.Bucket, "--block-size", "1024", "--hash-prefix", metaURL, "volume"}))
+			Expect(launch("mount")).To(Succeed())
+			Expect(launch("quota", "/cf-volumes/instance", "2", "100")).To(Succeed())
+			Expect(launch("admin", "config")).To(Succeed())
+			for call := 1; call < 4; call++ {
+				_, args, _, _ := runner.RunArgsForCall(call)
+				Expect(args).NotTo(ContainElement("--block-size"))
+				Expect(args).NotTo(ContainElement("--hash-prefix"))
+			}
+		})
+		It("leaves the hash prefix off when it is false or omitted", func() {
+			cfg.Volume.HashPrefix = flag(false)
+			runner.OutputReturns([]byte(`{"BlockSize":4096}`), nil)
+			Expect(launch("format")).To(Succeed())
+			cfg.Volume.HashPrefix = nil
+			Expect(launch("format")).To(Succeed())
+			for call := 0; call < 2; call++ {
+				_, args, _, _ := runner.RunArgsForCall(call)
+				Expect(args).NotTo(ContainElement("--hash-prefix"))
+				Expect(args).NotTo(ContainElement("--block-size"))
+			}
+		})
+		It("reads both settings from the rendered configuration", func() {
+			Expect(os.WriteFile(path, []byte(`{"metadata":{"type":"postgres","host":"database.internal","user":"identity","database":"juicefs"},"storage":{"type":"wasb","bucket":"https://container.blob.core.windows.net","access_key":"account"},"volume":{"name":"volume","blockSizeKiB":64,"hashPrefix":true}}`), 0600)).To(Succeed())
+			runner.OutputReturns([]byte(`{"BlockSize":64,"HashPrefix":true}`), nil)
+			Expect(runWith("format", path, runner, signals, nil)).To(Succeed())
+			_, args, _, _ := runner.RunArgsForCall(0)
+			Expect(args).To(ContainElements("--block-size", "64", "--hash-prefix"))
+		})
+		DescribeTable("accepts only the block sizes JuiceFS uses without rounding", func(kib int, valid bool) {
+			cfg.Volume.BlockSizeKiB = size(kib)
+			runner.OutputReturns([]byte(`{"BlockSize":4096}`), nil)
+			err := launch("format")
+			if valid {
+				Expect(err).NotTo(HaveOccurred())
+				_, args, _, _ := runner.RunArgsForCall(0)
+				Expect(args).To(ContainElements("--block-size", strconv.Itoa(kib)))
+				return
+			}
+			Expect(err).To(MatchError(fmt.Sprintf("invalid block size %d KiB: want a power of two from 64 to 16384", kib)))
+			Expect(runner.RunCallCount()).To(BeZero())
+		},
+			Entry("smallest", 64, true),
+			Entry("JuiceFS default", 4096, true),
+			Entry("largest", 16384, true),
+			Entry("zero", 0, false),
+			Entry("negative", -4096, false),
+			Entry("below the smallest", 32, false),
+			Entry("not a power of two", 1000, false),
+			Entry("above the largest", 32768, false),
+		)
+	})
 	Describe("background jobs", func() {
 		It("turns them off for a mount that does not own them", func() {
 			cfg.Volume.CacheSizeMiB = 1024
@@ -180,7 +245,7 @@ var _ = Describe("Launching JuiceFS", func() {
 			Expect(args).To(ContainElement("--no-bgjob"))
 		})
 	})
-	Describe("compression of an existing filesystem", func() {
+	Describe("settings an existing filesystem keeps", func() {
 		var logs *bytes.Buffer
 		BeforeEach(func() {
 			logs = &bytes.Buffer{}
@@ -217,11 +282,34 @@ var _ = Describe("Launching JuiceFS", func() {
 		It("does not fail the start when it cannot read the settings", func() {
 			runner.OutputReturns(nil, errors.New("metadata unavailable"))
 			Expect(launch("format")).To(Succeed())
-			Expect(logs.String()).To(ContainSubstring("cannot compare compression with the existing filesystem: juicefs config: metadata unavailable"))
+			Expect(logs.String()).To(ContainSubstring("cannot compare format settings with the existing filesystem: juicefs config: metadata unavailable"))
 			runner.OutputReturns([]byte(`not json`), nil)
 			logs.Reset()
 			Expect(launch("format")).To(Succeed())
-			Expect(logs.String()).To(ContainSubstring("cannot compare compression with the existing filesystem: decode juicefs config output"))
+			Expect(logs.String()).To(ContainSubstring("cannot compare format settings with the existing filesystem: decode juicefs config output"))
+		})
+		It("logs one line for each other setting that differs", func() {
+			cfg.Volume.BlockSizeKiB = new(int)
+			*cfg.Volume.BlockSizeKiB = 1024
+			cfg.Volume.HashPrefix = new(bool)
+			*cfg.Volume.HashPrefix = true
+			runner.OutputReturns([]byte(`{"Compression":"lz4","BlockSize":4096}`), nil)
+			Expect(launch("format")).To(Succeed())
+			Expect(logs.String()).To(ContainSubstring(`configured block size "1024 KiB" differs from the existing filesystem's block size "4096 KiB"; the filesystem keeps "4096 KiB" because JuiceFS cannot change block size after format`))
+			Expect(logs.String()).To(ContainSubstring(`configured hash prefix "true" differs from the existing filesystem's hash prefix "false"; the filesystem keeps "false" because JuiceFS cannot change hash prefix after format`))
+			Expect(strings.Count(logs.String(), "\n")).To(Equal(2))
+		})
+		It("compares the block size and hash prefix without a configured compression", func() {
+			cfg.Volume.Compression = ""
+			cfg.Volume.BlockSizeKiB = new(int)
+			*cfg.Volume.BlockSizeKiB = 4096
+			cfg.Volume.HashPrefix = new(bool)
+			runner.OutputReturns([]byte(`{"BlockSize":4096,"HashPrefix":true}`), nil)
+			Expect(launch("format")).To(Succeed())
+			Expect(runner.OutputCallCount()).To(Equal(1))
+			Expect(logs.String()).To(ContainSubstring(`configured hash prefix "false" differs from the existing filesystem's hash prefix "true"`))
+			Expect(logs.String()).NotTo(ContainSubstring("compression"))
+			Expect(logs.String()).NotTo(ContainSubstring("block size"))
 		})
 		It("does not read the settings when no compression is configured, the format failed, or the mode is not format", func() {
 			cfg.Volume.Compression = ""

@@ -45,6 +45,12 @@ properties:
   juicefs.volume.compression:
     description: Block compression of a new filesystem (juicefs format --compress), one of lz4, zstd, or none. JuiceFS cannot change the compression of an existing filesystem, so an existing filesystem keeps the setting it was formatted with, and the launcher logs one line on start when this property differs from it.
     default: lz4
+  juicefs.volume.block_size_kib:
+    description: Block size in KiB of a new filesystem (juicefs format --block-size), a power of two from 64 to 16384. JuiceFS cannot change the block size of an existing filesystem, so an existing filesystem keeps the size it was formatted with, and the launcher logs one line on start when this property differs from it.
+    default: 4096
+  juicefs.volume.hash_prefix:
+    description: Add a hash prefix to the object names of a new filesystem (juicefs format --hash-prefix), which spreads load on object stores that shard by key prefix. JuiceFS cannot change it on an existing filesystem, so an existing filesystem keeps the setting it was formatted with, and the launcher logs one line on start when this property differs from it.
+    default: false
   juicefs.volume.background_jobs:
     description: Run the JuiceFS client background jobs on this mount. They expire trash, free delayed and leaked slices, finish deletes that other clients left pending, and clean up stale sessions. Keep it on for exactly one long-running mount, which is normally this one, and leave it off on the cell driver (juicefs.driver.background_jobs). Off passes --no-bgjob.
     default: true

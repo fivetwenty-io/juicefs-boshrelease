@@ -14,6 +14,10 @@
   raise 'juicefs.volume.trash_days must be an integer from 0 to 36500' unless trash_days.is_a?(Integer) && trash_days.between?(0, 36500)
   compression = p('juicefs.volume.compression')
   raise 'juicefs.volume.compression must be lz4, zstd or none' unless ['lz4', 'zstd', 'none'].include?(compression)
+  block_size = p('juicefs.volume.block_size_kib')
+  raise 'juicefs.volume.block_size_kib must be a power of two from 64 to 16384' unless block_size.is_a?(Integer) && block_size.between?(64, 16384) && (block_size & (block_size - 1)).zero?
+  hash_prefix = p('juicefs.volume.hash_prefix')
+  raise 'juicefs.volume.hash_prefix must be true or false' unless [true, false].include?(hash_prefix)
   background_jobs = p('juicefs.volume.background_jobs')
   raise 'juicefs.volume.background_jobs must be true or false' unless [true, false].include?(background_jobs)
   if_link('azure_postgres_proxy') do |proxy|
@@ -26,4 +30,5 @@
     storage: storage.merge('caFile' => '/var/vcap/jobs/juicefs-volume/config/webdav-ca.crt'),
     volume: {name: name, mountPoint: p('juicefs.volume.mount_point'), cacheDir: '/var/vcap/data/juicefs-volume/cache', subdir: '', trashDays: trash_days, compression: compression, noBGJob: !background_jobs}
   }
+  config[:volume].merge!(blockSizeKiB: block_size, hashPrefix: hash_prefix)
 %><%= JSON.generate(config) %>

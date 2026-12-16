@@ -264,7 +264,8 @@ class AzureTemplatesTest < Minitest::Test
   end
 end
 
-class TrashAndCompressionTemplatesTest < Minitest::Test
+# Renders the volume settings of the mounter and of the format errand.
+module VolumeSettingsRendering
   METADATA = {'type' => 'postgres', 'host' => 'database.internal', 'database' => 'juicefs', 'user' => 'identity', 'password' => 'secret'}
   STORAGE = {'type' => 's3', 'bucket' => 'https://objects.example.com/juicefs', 'access_key' => 'key', 'secret_key' => 'secret'}
 
@@ -280,6 +281,10 @@ class TrashAndCompressionTemplatesTest < Minitest::Test
     links = {'postgres' => database, 'blobstore' => blobstore}
     JSON.parse(RenderContext.new('format-volume', properties, links).render('format-volume', 'config.json.erb'))['volume']
   end
+end
+
+class TrashAndCompressionTemplatesTest < Minitest::Test
+  include VolumeSettingsRendering
 
   def test_trash_is_off_and_new_filesystems_use_lz4_by_default
     [render_volume, render_format].each do |volume|
@@ -306,6 +311,38 @@ class TrashAndCompressionTemplatesTest < Minitest::Test
     ['gzip', 'LZ4', '', 4].each do |compression|
       assert_raises(RuntimeError, "compression #{compression.inspect}") { render_volume('juicefs.volume.compression' => compression) }
       assert_raises(RuntimeError, "compression #{compression.inspect}") { render_format('juicefs.volume.compression' => compression) }
+    end
+  end
+end
+
+class FormatSettingsTemplatesTest < Minitest::Test
+  include VolumeSettingsRendering
+
+  def test_new_filesystems_use_the_juicefs_block_size_and_no_hash_prefix_by_default
+    [render_volume, render_format].each do |volume|
+      assert_equal 4096, volume['blockSizeKiB']
+      assert_equal false, volume['hashPrefix']
+    end
+  end
+
+  def test_mounter_and_format_errand_render_block_size_and_hash_prefix
+    props = {'juicefs.volume.block_size_kib' => 1024, 'juicefs.volume.hash_prefix' => true}
+    [render_volume(props), render_format(props)].each do |volume|
+      assert_equal 1024, volume['blockSizeKiB']
+      assert_equal true, volume['hashPrefix']
+    end
+    assert_equal 64, render_volume('juicefs.volume.block_size_kib' => 64)['blockSizeKiB']
+    assert_equal 16384, render_format('juicefs.volume.block_size_kib' => 16384)['blockSizeKiB']
+  end
+
+  def test_rejects_block_sizes_juicefs_would_round_and_hash_prefixes_that_are_not_booleans
+    [0, 32, 1000, 32768, -4096, '4096', 4096.0].each do |size|
+      assert_raises(RuntimeError, "block_size_kib #{size.inspect}") { render_volume('juicefs.volume.block_size_kib' => size) }
+      assert_raises(RuntimeError, "block_size_kib #{size.inspect}") { render_format('juicefs.volume.block_size_kib' => size) }
+    end
+    ['true', 1, ''].each do |prefix|
+      assert_raises(RuntimeError, "hash_prefix #{prefix.inspect}") { render_volume('juicefs.volume.hash_prefix' => prefix) }
+      assert_raises(RuntimeError, "hash_prefix #{prefix.inspect}") { render_format('juicefs.volume.hash_prefix' => prefix) }
     end
   end
 end

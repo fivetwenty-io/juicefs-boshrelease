@@ -359,11 +359,13 @@ retention period. Set these properties on `juicefs-volume`, or on the
 | --- | --- | --- |
 | `juicefs.volume.trash_days` | `0` | Trash retention in days, from 0 to 36500. The mount that initializes the filesystem applies it to new and existing filesystems on every start. |
 | `juicefs.volume.compression` | `lz4` | Block compression of a new filesystem, one of `lz4`, `zstd`, or `none`. An existing filesystem keeps its own, because JuiceFS cannot change it. |
+| `juicefs.volume.block_size_kib` | `4096` | Block size in KiB of a new filesystem, a power of two from 64 to 16384. An existing filesystem keeps its own. |
+| `juicefs.volume.hash_prefix` | `false` | Adds a hash prefix to the object names of a new filesystem, for object stores that shard by key prefix. An existing filesystem keeps its own. |
 
-When the configured compression differs from the one an existing filesystem was
-formatted with, the launcher writes one line that names both values to
-`/var/vcap/sys/log/juicefs-volume/initialize.stderr.log` and carries on. A
-filesystem that stores no compression counts as `none`.
+When the configured compression, block size, or hash prefix differs from the one
+an existing filesystem was formatted with, the launcher writes one line that
+names both values to `/var/vcap/sys/log/juicefs-volume/initialize.stderr.log`
+and carries on. A filesystem that stores no compression counts as `none`.
 
 With the default, files that an app deletes cannot be recovered from `/.trash`.
 Set a positive `trash_days` if you need that safety net, and expect deleted data

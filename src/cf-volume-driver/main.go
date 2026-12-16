@@ -474,7 +474,7 @@ func (d *driver) handleUnmount(w http.ResponseWriter, r *http.Request) {
 		write(w, errorResponse{})
 		return
 	}
-	d.stopMount(v)
+	_, _ = d.stopMount(v)
 	if err := d.save(); err != nil {
 		write(w, errorResponse{Err: err.Error()})
 		return
@@ -509,33 +509,70 @@ func (d *driver) handleRemove(w http.ResponseWriter, r *http.Request) {
 }
 
 // unmountAll stops every mount at once, so a driver shutdown takes at most one
-// process shutdown timeout however many volumes the cell has mounted.
+// process shutdown timeout however many volumes the cell has mounted. It logs
+// the start, each mount with how long it took to stop, and the end.
 func (d *driver) unmountAll() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	var stopping sync.WaitGroup
-	for _, v := range d.volumes {
+	began := time.Now()
+	var active []string
+	for id, v := range d.volumes {
 		if v.cmd != nil {
-			stopping.Go(func() { d.stopMount(v) })
+			active = append(active, id)
 		}
 	}
+	log.Printf("volume driver shutdown: stopping %d mounts", len(active))
+	var stopping sync.WaitGroup
+	var mu sync.Mutex
+	var stopped, failed int
+	for _, id := range active {
+		v := d.volumes[id]
+		stopping.Go(func() {
+			started := time.Now()
+			killed, err := d.stopMount(v)
+			took := time.Since(started).Round(time.Millisecond)
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case err != nil:
+				failed++
+				log.Printf("volume driver shutdown: failed to stop mount %s after %s: %v", id, took, err)
+			case killed:
+				stopped++
+				log.Printf("volume driver shutdown: killed mount %s after %s because it did not exit on TERM", id, took)
+			default:
+				stopped++
+				log.Printf("volume driver shutdown: stopped mount %s in %s", id, took)
+			}
+		})
+	}
 	stopping.Wait()
-	_ = d.save()
+	if err := d.save(); err != nil {
+		log.Printf("volume driver shutdown: save state: %v", err)
+	}
+	log.Printf("volume driver shutdown: finished stopping mounts: %d stopped, %d failed in %s", stopped, failed, time.Since(began).Round(time.Millisecond))
 }
 
 // stopMount asks the mount process to exit, kills it after the process
-// shutdown timeout, and clears the volume's mount state. The caller holds d.mu.
-func (d *driver) stopMount(v *volume) {
+// shutdown timeout, and clears the volume's mount state. It reports whether
+// the kill was needed, and an error when the process could not be signaled or
+// killed. The caller holds d.mu.
+func (d *driver) stopMount(v *volume) (killed bool, err error) {
 	if v.cmd != nil {
-		_ = v.cmd.Signal(syscall.SIGTERM)
+		termErr := v.cmd.Signal(syscall.SIGTERM)
 		select {
 		case <-v.done:
+			err = termErr
 		case <-time.After(d.processShutdownTimeout()):
-			_ = v.cmd.Kill()
+			killed = true
+			if killErr := v.cmd.Kill(); killErr != nil {
+				err = fmt.Errorf("kill after TERM did not stop it: %w", killErr)
+			}
 			<-v.done
 		}
 	}
 	v.cmd, v.done, v.MountCount, v.Mountpoint = nil, nil, 0, ""
+	return killed, err
 }
 
 func (d *driver) handleGet(w http.ResponseWriter, r *http.Request) {

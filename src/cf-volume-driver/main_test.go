@@ -289,6 +289,12 @@ var _ = Describe("Volume lifecycle", func() {
 		Expect(call(d.handlePath, nameRequest{Name: testVolumeID})["Err"]).To(Equal("volume is not mounted"))
 		Expect(call(d.handleList, nameRequest{})["Volumes"]).To(HaveLen(1))
 		Expect(call(d.handleUnmount, nameRequest{Name: testVolumeID})["Err"]).To(BeEmpty())
+		// The plain-name Create still waits for its Mount until it expires.
+		Expect(call(d.handleRemove, nameRequest{Name: testVolumeID})["Err"]).To(ContainSubstring("about to be mounted"))
+		d.clock = func() time.Time { return time.Now().Add(createLife + time.Minute) }
+		Expect(call(d.handleRemove, nameRequest{Name: testVolumeID})["Err"]).To(ContainSubstring("about to be mounted"))
+		d.maintain()
+		Expect(d.volumes).To(BeEmpty())
 		Expect(call(d.handleRemove, nameRequest{Name: testVolumeID})["Err"]).To(BeEmpty())
 		Expect(call(d.handleUnmount, nameRequest{Name: testVolumeID})["Err"]).To(BeEmpty())
 		Expect(call(d.handleRemove, nameRequest{Name: testVolumeID})["Err"]).To(BeEmpty())

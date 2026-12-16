@@ -1,6 +1,7 @@
 package command_test
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -30,6 +31,18 @@ var _ = Describe("Exec runner", func() {
 		Expect(err).To(HaveOccurred())
 		_, err = runner.Output("/bin/sh", []string{"-c", "echo partial; exit 3"}, os.Environ(), nil)
 		Expect(err).To(HaveOccurred())
+	})
+	It("writes to the configured streams instead of the standard ones", func() {
+		var stdout, stderr bytes.Buffer
+		runner := command.ExecRunner{Stdout: &stdout, Stderr: &stderr}
+		Expect(runner.Run("/bin/sh", []string{"-c", "echo out; echo err >&2"}, os.Environ(), nil)).To(Succeed())
+		Expect(stdout.String()).To(Equal("out\n"))
+		Expect(stderr.String()).To(Equal("err\n"))
+		stderr.Reset()
+		output, err := runner.Output("/bin/sh", []string{"-c", "echo out; echo err >&2"}, os.Environ(), nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(output)).To(Equal("out\n"))
+		Expect(stderr.String()).To(Equal("err\n"))
 	})
 	It("forwards TERM to a command that returns output", func() {
 		ready := filepath.Join(GinkgoT().TempDir(), "ready")

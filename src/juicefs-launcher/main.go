@@ -469,7 +469,9 @@ func run(mode, configPath string, extra ...string) error {
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT)
 	defer signal.Stop(signals)
-	return runWith(mode, configPath, command.ExecRunner{}, signals, checkFuse, extra...)
+	runner, flush := runnerFor(mode, os.Stdout, os.Stderr)
+	defer flush()
+	return runWith(mode, configPath, runner, signals, checkFuse, extra...)
 }
 
 func checkFuse() error {

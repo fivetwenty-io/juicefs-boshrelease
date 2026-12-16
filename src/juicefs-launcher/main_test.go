@@ -304,6 +304,50 @@ var _ = Describe("Launching JuiceFS", func() {
 			Expect(launch("format")).To(Succeed())
 		})
 	})
+	Describe("object store access key in JuiceFS output", func() {
+		// juicefs format logs the settings of a new filesystem with the secret
+		// key masked and the access key in the clear.
+		const formatted = "2026/12/16 10:00:00.000000 juicefs[1] <INFO>: Volume is formatted as {\n  \"Name\": \"volume\",\n  \"AccessKey\": \"account-\\\"key\",\n  \"SecretKey\": \"removed\",\n  \"BlockSize\": 4096\n} [format.go:608]\n"
+		const redacted = "2026/12/16 10:00:00.000000 juicefs[1] <INFO>: Volume is formatted as {\n  \"Name\": \"volume\",\n  \"AccessKey\": \"removed\",\n  \"SecretKey\": \"removed\",\n  \"BlockSize\": 4096\n} [format.go:608]\n"
+		It("masks the access key and leaves every other line alone", func() {
+			var out bytes.Buffer
+			w := newRedactingWriter(&out)
+			_, err := w.Write([]byte(formatted))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(w.Close()).To(Succeed())
+			Expect(out.String()).To(Equal(redacted))
+		})
+		It("masks a key that arrives across several writes, and flushes a last line without a newline", func() {
+			var out bytes.Buffer
+			w := newRedactingWriter(&out)
+			for _, b := range []byte(strings.TrimSuffix(formatted, "\n")) {
+				_, err := w.Write([]byte{b})
+				Expect(err).NotTo(HaveOccurred())
+			}
+			Expect(out.String()).NotTo(ContainSubstring("account"))
+			Expect(w.Close()).To(Succeed())
+			Expect(out.String()).To(Equal(strings.TrimSuffix(redacted, "\n")))
+		})
+		It("masks the output of juicefs format and admin commands, and passes mounts through untouched", func() {
+			var stdout, stderr bytes.Buffer
+			script := []string{"-c", `printf '  "AccessKey": "account",\n'; printf '  "AccessKey": "account"\n' >&2`}
+			for _, mode := range []string{"format", "admin"} {
+				stdout.Reset()
+				stderr.Reset()
+				runner, done := runnerFor(mode, &stdout, &stderr)
+				Expect(runner.Run("/bin/sh", script, os.Environ(), nil)).To(Succeed())
+				done()
+				Expect(stdout.String()).To(Equal("  \"AccessKey\": \"removed\",\n"), mode)
+				Expect(stderr.String()).To(Equal("  \"AccessKey\": \"removed\"\n"), mode)
+			}
+			for _, mode := range []string{"mount", "quota"} {
+				runner, done := runnerFor(mode, &stdout, &stderr)
+				Expect(runner.Stdout).To(BeNil(), mode)
+				Expect(runner.Stderr).To(BeNil(), mode)
+				done()
+			}
+		})
+	})
 	Describe("encryption at rest", func() {
 		const metaURL = "postgres://identity:@database.internal:5432/juicefs"
 		const passphrase = "rsa-passphrase"

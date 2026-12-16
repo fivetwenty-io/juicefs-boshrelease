@@ -425,11 +425,23 @@ func (d *driver) recoverMounts() error {
 // mounts it.
 func (d *driver) forgetIdleVolumes() {
 	for id, v := range d.volumes {
-		if v.idle() {
+		if v.idle() && d.mountpointFree(id) {
 			delete(d.volumes, id)
 			d.removeMountFiles(id)
 		}
 	}
+}
+
+// mountpointFree detaches a mount left at an idle volume's mountpoint and
+// reports whether the mountpoint is free. An idle volume has no client, so any
+// mount there is stale. A volume whose mountpoint stays mounted is kept in the
+// state file, so that a later request or the next driver start detaches it.
+func (d *driver) mountpointFree(id string) bool {
+	if err := d.detachStale(filepath.Join(d.mountRoot, id)); err != nil {
+		log.Printf("volume driver: keep volume %s while its mountpoint is mounted: %v", id, err)
+		return false
+	}
+	return true
 }
 
 // removeMountFiles deletes the volume's mountpoint directory and its client
@@ -449,7 +461,7 @@ func (d *driver) removeMountFiles(id string) {
 // volume whose client is starting or stopping is busy and stays, and the
 // request that ends the start or stop calls forgetIfIdle again.
 func (d *driver) forgetIfIdle(id string, v *volume) {
-	if d.volumes[id] != v || !v.idle() {
+	if d.volumes[id] != v || !v.idle() || !d.mountpointFree(id) {
 		return
 	}
 	delete(d.volumes, id)

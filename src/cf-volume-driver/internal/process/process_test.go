@@ -1,6 +1,7 @@
 package process_test
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -118,5 +119,26 @@ var _ = Describe("Process groups", func() {
 		Expect(child.Start()).To(Succeed())
 		Expect(child.Wait()).To(Succeed())
 		Expect(child.Kill()).To(MatchError(os.ErrProcessDone))
+	})
+})
+
+// A JuiceFS FUSE server that gets TERM waits 30 seconds while a file is open,
+// then flushes, and then exits. The stand-in runs that at one thirtieth of real
+// time, with a flush that stands for 60 seconds against a slow object store.
+var _ = Describe("Grace for a client's left-behind FUSE server", func() {
+	It("lets it finish a long flush after its 30-second wait by default", func() {
+		const scale = 30
+		wait, flush := 30*time.Second/scale, 60*time.Second/scale
+		marker := filepath.Join(GinkgoT().TempDir(), "flushed")
+		pidFile := filepath.Join(GinkgoT().TempDir(), "child.pid")
+		child := fmt.Sprintf("trap 'sleep %.3f; sleep %.3f; echo flushed > %s; exit 0' TERM; : > %s.ready; while :; do sleep 0.05; done", wait.Seconds(), flush.Seconds(), marker, marker)
+		// The supervisor dies once the child handles TERM, and leaves the
+		// child in the group.
+		script := "/bin/sh -c \"" + child + "\" & echo $! > " + pidFile + "; while [ ! -e " + marker + ".ready ]; do sleep 0.01; done; kill -KILL $$"
+		client := (process.FactoryImpl{Grace: process.DefaultGrace / scale}).New("/bin/sh", "-c", script)
+		Expect(client.Start()).To(Succeed())
+		orphanPid(pidFile)
+		_ = client.Wait()
+		Expect(marker).To(BeAnExistingFile(), "Wait killed the FUSE server before its flush ended")
 	})
 })

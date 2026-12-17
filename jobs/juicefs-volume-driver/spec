@@ -39,6 +39,9 @@ properties:
   juicefs.driver.cache_retention_hours:
     description: Hours that a volume's local cache stays on the cell after the last container using the volume there has gone. The driver checks at startup and every ten minutes, and removes a cache that has gone unused for longer, unless it still holds writes staged for the object store. A volume mounted again within this time reuses its warm cache. Must be an integer from 1 to 87600.
     default: 168
+  juicefs.driver.stop_timeout:
+    description: Seconds the driver waits after it sends TERM to a volume's JuiceFS client before it kills the client's processes. A client that a container still uses waits 30 seconds after TERM, then flushes the writes it still buffers, and only then exits, so a kill before the flush ends loses those writes. The default leaves the flush 90 seconds. When a client's supervisor dies and leaves its FUSE server running, the driver gives that server the same time. Must be an integer from 60 to 240. The monit stop timeout is this value plus 45 seconds, which covers the 30 seconds the driver gives in-flight requests and stays within the five minutes the BOSH agent waits for jobs to stop.
+    default: 120
   juicefs.driver.all_squash:
     description: |
       Account, as "<uid>:<gid>", that every user on the cell is mapped to on the

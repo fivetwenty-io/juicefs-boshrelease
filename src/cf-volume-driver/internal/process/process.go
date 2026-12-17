@@ -2,8 +2,12 @@
 package process
 
 import (
+	"errors"
 	"os"
 	"os/exec"
+	"sync"
+	"syscall"
+	"time"
 )
 
 //go:generate go run github.com/maxbrunsfeld/counterfeiter/v6 -generate
@@ -38,17 +42,91 @@ type Directories interface {
 	Remove(string) error
 }
 
-type FactoryImpl struct{}
+// DefaultGrace is how long Wait gives the processes that a client left behind
+// to exit on TERM before it kills them. A JuiceFS client forces its own exit
+// 30 seconds after TERM when a file is still open, and it flushes first, so
+// the grace period is a little longer than that.
+const DefaultGrace = 35 * time.Second
 
-func (FactoryImpl) New(path string, args ...string) Process {
+// FactoryImpl starts each client in a process group of its own, so that the
+// driver can reach every process the client starts. A foreground JuiceFS
+// mount runs a supervisor and a child that serves FUSE, and the child would
+// otherwise survive a kill of the supervisor and keep the mount live. Grace
+// replaces DefaultGrace when it is positive.
+type FactoryImpl struct{ Grace time.Duration }
+
+func (f FactoryImpl) New(path string, args ...string) Process {
 	cmd := exec.Command(path, args...)
 	cmd.Env, cmd.Stdout, cmd.Stderr = os.Environ(), os.Stdout, os.Stderr
-	return &command{cmd: cmd}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	grace := f.Grace
+	if grace <= 0 {
+		grace = DefaultGrace
+	}
+	return &command{cmd: cmd, grace: grace}
 }
 
-type command struct{ cmd *exec.Cmd }
+// pollInterval is how often Wait checks whether the client's group is empty.
+const pollInterval = 50 * time.Millisecond
 
-func (c *command) Start() error             { return c.cmd.Start() }
-func (c *command) Wait() error              { return c.cmd.Wait() }
+type command struct {
+	cmd   *exec.Cmd
+	grace time.Duration
+	// mu orders a signal to the group against the reaping of the client. The
+	// group id is the client's PID, and the kernel can give that PID to a new
+	// process once the client is reaped and its group is empty.
+	mu     sync.Mutex
+	reaped bool
+}
+
+func (c *command) Start() error { return c.cmd.Start() }
+
+// Signal reaches the client alone. A JuiceFS supervisor passes TERM on to the
+// child that serves FUSE and waits while that child flushes, and a second
+// TERM sent straight to the child would start its unmount a second time.
 func (c *command) Signal(s os.Signal) error { return c.cmd.Process.Signal(s) }
-func (c *command) Kill() error              { return c.cmd.Process.Kill() }
+
+// Kill kills every process in the client's group.
+func (c *command) Kill() error { return c.signalGroup(syscall.SIGKILL) }
+
+func (c *command) signalGroup(sig syscall.Signal) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.reaped {
+		return os.ErrProcessDone
+	}
+	if err := syscall.Kill(-c.cmd.Process.Pid, sig); err != nil {
+		if errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone
+		}
+		return err
+	}
+	return nil
+}
+
+// Wait returns once the client has exited and no other process of its group
+// is alive. It leaves the client unreaped until then, so that its PID, which
+// is the group id, cannot pass to another process. A process that the client
+// left behind gets TERM, so that a JuiceFS child can flush, and it gets KILL
+// once the grace period ends. Wait has no limit after that, because a client
+// stuck in the kernel can take a long time to die, and a new client must
+// never share the cache with one that is still alive.
+func (c *command) Wait() error {
+	pid := c.cmd.Process.Pid
+	waitExited(pid)
+	if groupAlive(pid) {
+		_ = c.signalGroup(syscall.SIGTERM)
+		deadline := time.Now().Add(c.grace)
+		for groupAlive(pid) {
+			if time.Now().After(deadline) {
+				_ = c.signalGroup(syscall.SIGKILL)
+			}
+			time.Sleep(pollInterval)
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	err := c.cmd.Wait()
+	c.reaped = true
+	return err
+}

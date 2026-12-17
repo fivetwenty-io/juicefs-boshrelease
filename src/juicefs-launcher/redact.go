@@ -74,9 +74,15 @@ func (w *redactingWriter) Close() error {
 // runnerFor returns the runner for a launcher mode and a function that flushes
 // its streams once the commands are done. format logs the settings of a new
 // filesystem, admin config prints them, and admin rotate-keys reports a changed
-// access key, so format and admin pass their output through redactingWriter. A mount keeps the standard streams, because the FUSE client
-// can outlive the launcher and must not write to a pipe that nobody reads.
+// access key, so format and admin pass their output through redactingWriter.
+// A mount keeps the standard streams, because the FUSE client runs for as
+// long as the mount does and must not write to a pipe that nobody reads. The
+// client replaces the launcher, so that a stop signal reaches JuiceFS itself
+// and a kill of the launcher's PID or group reaches every JuiceFS process.
 func runnerFor(mode string, stdout, stderr io.Writer) (command.ExecRunner, func()) {
+	if mode == "mount" {
+		return command.ExecRunner{Exec: true}, func() {}
+	}
 	if mode != "format" && mode != "admin" {
 		return command.ExecRunner{}, func() {}
 	}

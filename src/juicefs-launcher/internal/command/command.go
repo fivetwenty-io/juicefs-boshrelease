@@ -2,9 +2,11 @@ package command
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"syscall"
 )
 
 //go:generate go run github.com/maxbrunsfeld/counterfeiter/v6 -generate
@@ -18,12 +20,18 @@ type Runner interface {
 }
 
 // ExecRunner runs commands with exec. Stdout and Stderr, when set, replace
-// the standard streams of this process for the commands it starts.
+// the standard streams of this process for the commands it starts. Exec, when
+// set, makes Run replace this process with the command instead of starting a
+// child, and Run then returns only when it cannot do that.
 type ExecRunner struct {
 	Stdout, Stderr io.Writer
+	Exec           bool
 }
 
 func (r ExecRunner) Run(path string, args, env []string, signals <-chan os.Signal) error {
+	if r.Exec {
+		return replace(path, args, env, signals)
+	}
 	cmd := exec.Command(path, args...)
 	cmd.Env, cmd.Stdout, cmd.Stderr = env, r.stdout(), r.stderr()
 	return wait(cmd, signals)
@@ -65,4 +73,23 @@ func wait(cmd *exec.Cmd, signals <-chan os.Signal) error {
 		_ = cmd.Process.Signal(sig)
 		return <-done
 	}
+}
+
+// replace runs the command in place of this process, so that a signal sent to
+// this PID reaches the command itself. The command keeps this process's
+// streams and leads a process group whose id is this PID, so that a stop can
+// reach any process it starts, even one that outlives it. A stop signal that
+// is already waiting means that the command must not start at all.
+func replace(path string, args, env []string, signals <-chan os.Signal) error {
+	select {
+	case sig := <-signals:
+		return fmt.Errorf("stopped by %s before %s started", sig, path)
+	default:
+	}
+	// A session leader, such as a program that Monit starts, cannot change its
+	// group, and it already leads one.
+	if err := syscall.Setpgid(0, 0); err != nil && syscall.Getpgrp() != os.Getpid() {
+		return fmt.Errorf("start a process group for %s: %w", path, err)
+	}
+	return syscall.Exec(path, append([]string{path}, args...), env)
 }

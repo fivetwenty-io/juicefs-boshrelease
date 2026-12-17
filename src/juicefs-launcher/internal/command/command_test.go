@@ -19,8 +19,15 @@ import (
 func TestCommand(t *testing.T) {
 	// The exec spec starts this test binary again with execHelper set, and the
 	// copy replaces itself with a shell that reports its PID and group.
-	if os.Getenv(execHelper) != "" {
+	switch os.Getenv(execHelper) {
+	case "group":
 		err := (command.ExecRunner{Exec: true}).Run("/bin/sh", []string{"-c", `echo "$$ $(cut -d" " -f5 /proc/$$/stat)"`}, os.Environ(), nil)
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(3)
+	case "environment":
+		// env prints its environment exactly as exec passed it, with every
+		// copy of a repeated variable.
+		err := (command.ExecRunner{Exec: true}).Run("/usr/bin/env", nil, []string{"VALUE=first", "OTHER=kept", "VALUE=last"}, nil)
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(3)
 	}
@@ -84,7 +91,7 @@ var _ = Describe("Exec runner", func() {
 	})
 	It("replaces this process with the command, in a process group of its own", func() {
 		helper := exec.Command(os.Args[0], "-test.run=^TestCommand$")
-		helper.Env = append(os.Environ(), execHelper+"=1")
+		helper.Env = append(os.Environ(), execHelper+"=group")
 		// The helper starts in the test's group, so a new group shows that
 		// the exec made one.
 		output, err := helper.Output()
@@ -93,6 +100,13 @@ var _ = Describe("Exec runner", func() {
 		Expect(fields).To(HaveLen(2))
 		Expect(fields[0]).To(Equal(fmt.Sprint(helper.Process.Pid)), "the command keeps the launcher's PID")
 		Expect(fields[1]).To(Equal(fields[0]), "the command leads its own process group")
+	})
+	It("passes the last copy of a repeated variable and no other, as a child started by os/exec gets it", func() {
+		helper := exec.Command(os.Args[0], "-test.run=^TestCommand$")
+		helper.Env = append(os.Environ(), execHelper+"=environment")
+		output, err := helper.Output()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(strings.Fields(string(output))).To(ConsistOf("OTHER=kept", "VALUE=last"))
 	})
 	It("does not replace this process when a stop signal is already waiting", func() {
 		signals := make(chan os.Signal, 1)

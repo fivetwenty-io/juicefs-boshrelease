@@ -6,6 +6,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
+	"strings"
 	"syscall"
 )
 
@@ -91,5 +93,22 @@ func replace(path string, args, env []string, signals <-chan os.Signal) error {
 	if err := syscall.Setpgid(0, 0); err != nil && syscall.Getpgrp() != os.Getpid() {
 		return fmt.Errorf("start a process group for %s: %w", path, err)
 	}
-	return syscall.Exec(path, append([]string{path}, args...), env)
+	return syscall.Exec(path, append([]string{path}, args...), lastCopies(env))
+}
+
+// lastCopies keeps only the last copy of each variable, which is the copy that
+// os/exec passes to a child. A Go program, such as JuiceFS, reads the first
+// copy, so passing every copy to exec would let an earlier value win.
+func lastCopies(env []string) []string {
+	seen := make(map[string]bool, len(env))
+	kept := make([]string, 0, len(env))
+	for i := len(env) - 1; i >= 0; i-- {
+		key, _, _ := strings.Cut(env[i], "=")
+		if !seen[key] {
+			seen[key] = true
+			kept = append(kept, env[i])
+		}
+	}
+	slices.Reverse(kept)
+	return kept
 }

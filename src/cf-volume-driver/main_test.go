@@ -59,7 +59,7 @@ var _ = Describe("Volume lifecycle", func() {
 		}
 		Expect(call(d.handleCreate, createRequest{Name: "invalid"})["Err"]).NotTo(BeEmpty())
 	})
-	It("persists only validated instance subdirectories and rejects corrupt state", func() {
+	It("persists only validated instance subdirectories and sets aside corrupt state", func() {
 		create()
 		d.volumes = map[string]*volume{}
 		Expect(d.load()).To(Succeed())
@@ -69,7 +69,10 @@ var _ = Describe("Volume lifecycle", func() {
 		Expect(d.load()).To(Succeed())
 		Expect(d.volumes).To(BeEmpty())
 		Expect(os.WriteFile(d.statePath, []byte(`broken`), 0600)).To(Succeed())
-		Expect(d.load()).NotTo(Succeed())
+		Expect(d.load()).To(Succeed())
+		Expect(d.volumes).To(BeEmpty())
+		Expect(d.statePath).NotTo(BeAnExistingFile())
+		Expect(d.statePath + ".corrupt").To(BeAnExistingFile())
 	})
 	It("mounts once, shares references, and terminates only the final reference", func() {
 		create()

@@ -121,6 +121,21 @@ var _ = Describe("Volume lifecycle", func() {
 		Expect(mountConfig.Volume).To(HaveKeyWithValue("noBGJob", true))
 		Expect(mountConfig.Volume).To(HaveKeyWithValue("subdir", testSubdir))
 	})
+	// JuiceFS rewrites its process title, so after a driver crash the record
+	// is the only way to find the client of a mountpoint.
+	It("has the launcher record each client beside its mountpoint", func() {
+		create()
+		mounts.MountedReturns(true, nil)
+		Expect(call(d.handleMount, nameRequest{Name: testVolumeID})["Err"]).To(BeEmpty())
+		_, args := factory.NewArgsForCall(0)
+		contents, err := os.ReadFile(args[1])
+		Expect(err).NotTo(HaveOccurred())
+		var mountConfig struct {
+			Volume map[string]any `json:"volume"`
+		}
+		Expect(json.Unmarshal(contents, &mountConfig)).To(Succeed())
+		Expect(mountConfig.Volume).To(HaveKeyWithValue("pidFile", filepath.Join(d.mountRoot, testVolumeID)+".pid"))
+	})
 	It("reports start failures without persisting a live mount", func() {
 		create()
 		child.StartReturns(errors.New("exec failed"))

@@ -505,6 +505,13 @@ var _ = Describe("Launching JuiceFS", func() {
 				done()
 			}
 		})
+		It("replaces the launcher with the JuiceFS client for a mount and runs every other mode as a child", func() {
+			for mode, replace := range map[string]bool{"mount": true, "format": false, "quota": false, "admin": false} {
+				runner, done := runnerFor(mode, &bytes.Buffer{}, &bytes.Buffer{})
+				Expect(runner.Exec).To(Equal(replace), mode)
+				done()
+			}
+		})
 	})
 	Describe("encryption at rest", func() {
 		const metaURL = "postgres://identity:@database.internal:5432/juicefs"

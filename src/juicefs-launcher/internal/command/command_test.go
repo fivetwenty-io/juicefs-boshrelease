@@ -2,8 +2,11 @@ package command_test
 
 import (
 	"bytes"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -13,7 +16,19 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-func TestCommand(t *testing.T) { RegisterFailHandler(Fail); RunSpecs(t, "Command Adapter Suite") }
+func TestCommand(t *testing.T) {
+	// The exec spec starts this test binary again with execHelper set, and the
+	// copy replaces itself with a shell that reports its PID and group.
+	if os.Getenv(execHelper) != "" {
+		err := (command.ExecRunner{Exec: true}).Run("/bin/sh", []string{"-c", `echo "$$ $(cut -d" " -f5 /proc/$$/stat)"`}, os.Environ(), nil)
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(3)
+	}
+	RegisterFailHandler(Fail)
+	RunSpecs(t, "Command Adapter Suite")
+}
+
+const execHelper = "JUICEFS_LAUNCHER_EXEC_HELPER"
 
 var _ = Describe("Exec runner", func() {
 	It("returns start and nonzero exit errors", func() {
@@ -66,5 +81,23 @@ var _ = Describe("Exec runner", func() {
 		Eventually(func() bool { _, err := os.Stat(ready); return err == nil }, time.Second*5).Should(BeTrue())
 		signals <- syscall.SIGTERM
 		Eventually(done, time.Second*5).Should(Receive(BeNil()))
+	})
+	It("replaces this process with the command, in a process group of its own", func() {
+		helper := exec.Command(os.Args[0], "-test.run=^TestCommand$")
+		helper.Env = append(os.Environ(), execHelper+"=1")
+		// The helper starts in the test's group, so a new group shows that
+		// the exec made one.
+		output, err := helper.Output()
+		Expect(err).NotTo(HaveOccurred())
+		fields := strings.Fields(string(output))
+		Expect(fields).To(HaveLen(2))
+		Expect(fields[0]).To(Equal(fmt.Sprint(helper.Process.Pid)), "the command keeps the launcher's PID")
+		Expect(fields[1]).To(Equal(fields[0]), "the command leads its own process group")
+	})
+	It("does not replace this process when a stop signal is already waiting", func() {
+		signals := make(chan os.Signal, 1)
+		signals <- syscall.SIGTERM
+		err := (command.ExecRunner{Exec: true}).Run("/bin/sh", []string{"-c", "exit 0"}, os.Environ(), signals)
+		Expect(err).To(MatchError(ContainSubstring("stopped by terminated")))
 	})
 })

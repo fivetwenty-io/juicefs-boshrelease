@@ -363,6 +363,11 @@ func registerDriver(dir string) error {
 	return os.WriteFile(filepath.Join(dir, driverName+".spec"), []byte(addr), 0644)
 }
 
+// load restores the volumes from the state file. A file that cannot be parsed
+// is kept aside for diagnosis, and the driver starts with no volumes, because
+// a driver that cannot start fails every mount on the cell. Startup detaches
+// every mount under the mount root, so no client of a forgotten volume stays
+// in use, and the next Create or Mount of each volume records it again.
 func (d *driver) load() error {
 	if err := os.MkdirAll(filepath.Dir(d.statePath), 0750); err != nil {
 		return err
@@ -376,7 +381,11 @@ func (d *driver) load() error {
 	}
 	var persisted map[string]string
 	if err := json.Unmarshal(contents, &persisted); err != nil {
-		return err
+		log.Printf("volume driver: ignoring unreadable volume state in %s, kept as %s.corrupt: %v", d.statePath, d.statePath, err)
+		if err := os.Rename(d.statePath, d.statePath+".corrupt"); err != nil {
+			log.Printf("volume driver: keep unreadable volume state: %v", err)
+		}
+		persisted = nil
 	}
 	for id, subdir := range persisted {
 		if !validID(id) || !validSubdir(subdir, id) {

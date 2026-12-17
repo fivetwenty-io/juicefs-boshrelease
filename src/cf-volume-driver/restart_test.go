@@ -221,6 +221,30 @@ var _ = Describe("Driver restart", func() {
 		Entry("with an empty file", ""),
 	)
 
+	DescribeTable("starts empty with a warning when the state file is torn",
+		func(contents string) {
+			logs := &bytes.Buffer{}
+			log.SetOutput(logs)
+			DeferCleanup(func() { log.SetOutput(os.Stderr) })
+			before := start()
+			mount(before, testVolumeID)
+			before.unmountAll()
+			Expect(os.WriteFile(filepath.Join(root, "state.json"), []byte(contents), 0600)).To(Succeed())
+
+			after := start()
+			Expect(logs.String()).To(ContainSubstring("ignoring unreadable volume state"))
+			kept, err := os.ReadFile(filepath.Join(root, "state.json.corrupt"))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(kept)).To(Equal(contents))
+			Expect(after.volumes).To(BeEmpty())
+			mount(after, testVolumeID)
+			unmount(after, testVolumeID)
+			Expect(clients.client(1).SignalCallCount()).To(Equal(1))
+		},
+		Entry("with broken JSON", "broken"),
+		Entry("with an empty file", ""),
+	)
+
 	It("writes the plain-name counts before the volume list, so a failed save leaves the counts high", func() {
 		d := start()
 		mount(d, testVolumeID)

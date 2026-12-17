@@ -651,6 +651,38 @@ var _ = Describe("Launching JuiceFS", func() {
 			Entry("download", nil, limit(-1), "invalid download limit -1 Mbps: want 0 or more"),
 		)
 	})
+	Describe("client record", func() {
+		It("records this process before it runs JuiceFS, because JuiceFS takes over its PID", func() {
+			cfg.Volume.PidFile = filepath.Join(GinkgoT().TempDir(), "mount.pid")
+			runner.RunStub = func(string, []string, []string, <-chan os.Signal) error {
+				record, err := os.ReadFile(cfg.Volume.PidFile)
+				Expect(err).NotTo(HaveOccurred())
+				fields := strings.Fields(string(record))
+				Expect(fields).To(HaveLen(3))
+				Expect(fields[0]).To(Equal(strconv.Itoa(os.Getpid())))
+				stat, err := os.ReadFile("/proc/self/stat")
+				Expect(err).NotTo(HaveOccurred())
+				Expect(fields[1]).To(Equal(strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))[19]))
+				boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+				Expect(err).NotTo(HaveOccurred())
+				Expect(fields[2]).To(Equal(strings.TrimSpace(string(boot))))
+				return nil
+			}
+			Expect(launch("mount")).To(Succeed())
+			Expect(runner.RunCallCount()).To(Equal(1))
+		})
+		It("does not mount a client that it cannot record", func() {
+			cfg.Volume.PidFile = filepath.Join(GinkgoT().TempDir(), "missing", "mount.pid")
+			Expect(launch("mount")).To(MatchError(ContainSubstring("record the JuiceFS client")))
+			Expect(runner.RunCallCount()).To(BeZero())
+		})
+		It("records nothing for other modes", func() {
+			cfg.Volume.PidFile = filepath.Join(GinkgoT().TempDir(), "mount.pid")
+			Expect(launch("format")).To(Succeed())
+			Expect(launch("quota", "/cf-volumes/instance", "2", "100")).To(Succeed())
+			Expect(cfg.Volume.PidFile).NotTo(BeAnExistingFile())
+		})
+	})
 	Describe("background jobs", func() {
 		It("turns them off for a mount that does not own them", func() {
 			cfg.Volume.CacheSizeMiB = 1024

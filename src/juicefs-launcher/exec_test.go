@@ -86,8 +86,15 @@ func stopBeforeExec(config string) int {
 }
 
 // reportEnvironment prints each reported variable as JuiceFS reads it, and
-// how many copies of it the exec passed.
+// how many copies of it the exec passed. It then prints the PID, start time,
+// and boot id of this process, which a client record must name.
 func reportEnvironment() {
+	defer func() {
+		stat, _ := os.ReadFile("/proc/self/stat")
+		fields := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
+		boot, _ := os.ReadFile("/proc/sys/kernel/random/boot_id")
+		fmt.Printf("process %d %s %s\n", os.Getpid(), fields[19], strings.TrimSpace(string(boot)))
+	}()
 	raw, _ := os.ReadFile("/proc/self/environ")
 	for _, key := range reportedVariables {
 		copies := 0
@@ -134,7 +141,7 @@ var _ = Describe("The environment that JuiceFS gets from a mount", func() {
 			key, report, _ := strings.Cut(line, " ")
 			seen[key] = report
 		}
-		Expect(seen).To(HaveLen(len(reportedVariables)), string(output))
+		Expect(seen).To(HaveLen(len(reportedVariables)+1), string(output))
 		return seen
 	}
 	inherited := []string{"SSL_CERT_FILE=/inherited/ca.crt", "JFS_RSA_PASSPHRASE=inherited-passphrase", "META_PASSWORD=inherited-password"}
@@ -172,6 +179,16 @@ var _ = Describe("The environment that JuiceFS gets from a mount", func() {
 		Expect(ok).To(BeTrue())
 		Expect(status.Signaled()).To(BeTrue(), "the launcher exited with %v instead of ending on TERM", launcher.ProcessState)
 		Expect(status.Signal()).To(Equal(syscall.SIGTERM))
+	})
+
+	// JuiceFS rewrites its process title, so the driver finds a client that
+	// outlived it through this record and not through its command line.
+	It("records the PID, start time, and boot id of the process that becomes JuiceFS", func() {
+		cfg.Volume.PidFile = filepath.Join(GinkgoT().TempDir(), "mount.pid")
+		seen := mount()
+		record, err := os.ReadFile(cfg.Volume.PidFile)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(record)).To(Equal(seen["process"] + "\n"))
 	})
 
 	It("trusts the release's CA bundle when no CA is configured", func() {

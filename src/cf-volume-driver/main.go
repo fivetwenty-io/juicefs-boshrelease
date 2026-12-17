@@ -864,6 +864,27 @@ func (d *driver) handleMount(w http.ResponseWriter, r *http.Request) {
 		log.Printf("volume driver: volume %s had no Create before its Mount, so the Mount created it", ref.id)
 	}
 	v.mountArrived(ref)
+	if v.proc != nil && !v.proc.hasExited() && v.proc.cmd.LeaderExited() {
+		// The client's supervisor exited, and Wait is giving the FUSE server
+		// it left time to flush. That server detaches its mount as soon as it
+		// gets TERM, so the mountpoint can be a plain directory for the whole
+		// grace period, and a container that got it would write to local disk.
+		// The Mount waits for the server to exit and then starts a fresh
+		// client, which detaches anything left at the mountpoint first.
+		log.Printf("volume driver: JuiceFS client for %s lost its supervisor, so the Mount waits for its FUSE server to exit and then starts a new client", ref.id)
+		proc, mountpoint := v.proc, v.Mountpoint
+		v.proc, v.Mountpoint = nil, ""
+		done := markBusy(v)
+		d.mu.Unlock()
+		d.waitReaped(proc, mountpoint, "its supervisor exited")
+		d.mu.Lock()
+		done()
+		if d.shuttingDown() {
+			d.forgetIfIdle(ref.id, v)
+			write(w, mountResponse{Err: errShuttingDown.Error()})
+			return
+		}
+	}
 	if v.proc != nil && v.proc.hasExited() {
 		// The client exited on its own and its mount is dead. A fresh client
 		// replaces it instead of handing the dead mount to another container.
@@ -884,6 +905,13 @@ func (d *driver) handleMount(w http.ResponseWriter, r *http.Request) {
 			write(w, mountResponse{Err: err.Error()})
 			return
 		}
+	} else if err := d.servesMount(v); err != nil {
+		// The client is running but its mount is gone, for example while
+		// JuiceFS restarts a FUSE server that crashed. The directory under the
+		// mountpoint is never handed to a container, so the Mount fails and
+		// the container can be placed again.
+		write(w, mountResponse{Err: err.Error()})
+		return
 	}
 	if err := d.addReference(v, ref); err != nil {
 		d.releaseIfUnused(ref.id, v)
@@ -1021,6 +1049,22 @@ func (d *driver) clientFactory() process.Factory {
 		return d.processes
 	}
 	return process.FactoryImpl{Grace: d.processShutdownTimeout()}
+}
+
+// servesMount reports an error unless the volume's mountpoint is mounted. A
+// client mounts only at its own volume's mountpoint, and the driver detaches
+// whatever a previous client left there before it starts a new one, so a mount
+// there is the running client's. A mount check does not block, so it runs
+// under d.mu.
+func (d *driver) servesMount(v *volume) error {
+	mounted, err := d.mountSystem().Mounted(v.Mountpoint)
+	if err != nil {
+		return fmt.Errorf("check JuiceFS mount %s: %w", v.Mountpoint, err)
+	}
+	if !mounted {
+		return fmt.Errorf("JuiceFS client is running but %s is not mounted", v.Mountpoint)
+	}
+	return nil
 }
 
 // detachStale lazily detaches a mount that a client which is gone left at the
@@ -1264,7 +1308,7 @@ func (d *driver) stopProcess(p *mountProcess, mountpoint string) (killed bool, e
 			default:
 				killed = true
 			}
-			d.waitReaped(p, mountpoint)
+			d.waitReaped(p, mountpoint, "it was killed")
 		}
 	}
 	if mountpoint != "" {
@@ -1275,12 +1319,12 @@ func (d *driver) stopProcess(p *mountProcess, mountpoint string) (killed bool, e
 	return killed, err
 }
 
-// waitReaped waits, without a limit, for a killed client to be reaped, so
-// that a new client for the volume never starts while the old one may still
-// be alive. A client stuck in the kernel can take a long time, so the wait
-// is logged at an interval to show which mount every request for the volume,
-// and a shutdown, is waiting on.
-func (d *driver) waitReaped(p *mountProcess, mountpoint string) {
+// waitReaped waits, without a limit, for a killed client or a client whose
+// supervisor exited to be reaped, so that a new client for the volume never
+// starts while the old one may still be alive. A client stuck in the kernel
+// can take a long time, so the wait is logged at an interval to show which
+// mount every request for the volume, and a shutdown, is waiting on.
+func (d *driver) waitReaped(p *mountProcess, mountpoint, after string) {
 	interval := d.reapLogInterval
 	if interval <= 0 {
 		interval = time.Minute
@@ -1293,7 +1337,7 @@ func (d *driver) waitReaped(p *mountProcess, mountpoint string) {
 		case <-p.exited:
 			return
 		case <-ticker.C:
-			log.Printf("volume driver: JuiceFS client at %s has not exited %s after it was killed, and requests for its volume wait until it does", mountpoint, time.Since(began).Round(time.Second))
+			log.Printf("volume driver: JuiceFS client at %s has not exited %s after %s, and requests for its volume wait until it does", mountpoint, time.Since(began).Round(time.Second), after)
 		}
 	}
 }

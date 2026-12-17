@@ -19,6 +19,16 @@ type FakeProcess struct {
 	killReturnsOnCall map[int]struct {
 		result1 error
 	}
+	LeaderExitedStub        func() bool
+	leaderExitedMutex       sync.RWMutex
+	leaderExitedArgsForCall []struct {
+	}
+	leaderExitedReturns struct {
+		result1 bool
+	}
+	leaderExitedReturnsOnCall map[int]struct {
+		result1 bool
+	}
 	SignalStub        func(os.Signal) error
 	signalMutex       sync.RWMutex
 	signalArgsForCall []struct {
@@ -104,6 +114,59 @@ func (fake *FakeProcess) KillReturnsOnCall(i int, result1 error) {
 	}
 	fake.killReturnsOnCall[i] = struct {
 		result1 error
+	}{result1}
+}
+
+func (fake *FakeProcess) LeaderExited() bool {
+	fake.leaderExitedMutex.Lock()
+	ret, specificReturn := fake.leaderExitedReturnsOnCall[len(fake.leaderExitedArgsForCall)]
+	fake.leaderExitedArgsForCall = append(fake.leaderExitedArgsForCall, struct {
+	}{})
+	stub := fake.LeaderExitedStub
+	fakeReturns := fake.leaderExitedReturns
+	fake.recordInvocation("LeaderExited", []interface{}{})
+	fake.leaderExitedMutex.Unlock()
+	if stub != nil {
+		return stub()
+	}
+	if specificReturn {
+		return ret.result1
+	}
+	return fakeReturns.result1
+}
+
+func (fake *FakeProcess) LeaderExitedCallCount() int {
+	fake.leaderExitedMutex.RLock()
+	defer fake.leaderExitedMutex.RUnlock()
+	return len(fake.leaderExitedArgsForCall)
+}
+
+func (fake *FakeProcess) LeaderExitedCalls(stub func() bool) {
+	fake.leaderExitedMutex.Lock()
+	defer fake.leaderExitedMutex.Unlock()
+	fake.LeaderExitedStub = stub
+}
+
+func (fake *FakeProcess) LeaderExitedReturns(result1 bool) {
+	fake.leaderExitedMutex.Lock()
+	defer fake.leaderExitedMutex.Unlock()
+	fake.LeaderExitedStub = nil
+	fake.leaderExitedReturns = struct {
+		result1 bool
+	}{result1}
+}
+
+func (fake *FakeProcess) LeaderExitedReturnsOnCall(i int, result1 bool) {
+	fake.leaderExitedMutex.Lock()
+	defer fake.leaderExitedMutex.Unlock()
+	fake.LeaderExitedStub = nil
+	if fake.leaderExitedReturnsOnCall == nil {
+		fake.leaderExitedReturnsOnCall = make(map[int]struct {
+			result1 bool
+		})
+	}
+	fake.leaderExitedReturnsOnCall[i] = struct {
+		result1 bool
 	}{result1}
 }
 

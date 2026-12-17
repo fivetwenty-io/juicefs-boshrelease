@@ -214,6 +214,26 @@ var _ = Describe("Volume lifecycle", func() {
 		Expect(factory.NewCallCount()).To(Equal(1))
 		Expect(d.volumes[testVolumeID].references()).To(Equal(1))
 	})
+	It("stops the clients a previous driver left before it detaches their mounts", func() {
+		create()
+		d.volumes[testVolumeID].legacyRefs = 1
+		survivors := &fakes.FakeSurvivors{}
+		d.survivors = survivors
+		d.shutdownTimeout = 90 * time.Second
+		survivors.StopStub = func(string, time.Duration) ([]string, error) {
+			Expect(mounts.MountedUnderCallCount()).To(BeZero())
+			Expect(mounts.UnmountCallCount()).To(BeZero())
+			return []string{filepath.Join(d.mountRoot, testVolumeID)}, nil
+		}
+		Expect(d.recoverMounts()).To(Succeed())
+		Expect(survivors.StopCallCount()).To(Equal(1))
+		root, grace := survivors.StopArgsForCall(0)
+		Expect(root).To(Equal(d.mountRoot))
+		Expect(grace).To(Equal(90 * time.Second))
+		survivors.StopReturns(nil, errors.New("proc unavailable"))
+		survivors.StopStub = nil
+		Expect(d.recoverMounts()).To(MatchError(ContainSubstring("proc unavailable")))
+	})
 	It("recovers stale mounts without inventing references", func() {
 		create()
 		mounts.MountedReturns(true, nil)

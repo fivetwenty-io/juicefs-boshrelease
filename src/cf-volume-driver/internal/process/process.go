@@ -15,6 +15,7 @@ import (
 //counterfeiter:generate -o ../../fakes/process.go . Process
 //counterfeiter:generate -o ../../fakes/factory.go . Factory
 //counterfeiter:generate -o ../../fakes/mounts.go . Mounts
+//counterfeiter:generate -o ../../fakes/survivors.go . Survivors
 
 type Process interface {
 	Start() error
@@ -36,6 +37,14 @@ type Mounts interface {
 	// MountedUnder lists every mount point below the directory, once for
 	// each mount stacked on it.
 	MountedUnder(string) ([]string, error)
+}
+
+// Survivors stops the JuiceFS clients that a previous driver process left
+// serving mountpoints directly under the root. Stop sends each one TERM,
+// kills any that is still running when the grace period ends, and returns
+// once all of them have exited. It returns their mountpoints.
+type Survivors interface {
+	Stop(root string, grace time.Duration) ([]string, error)
 }
 
 // Directories creates and removes the driver's mount directories. A dead FUSE

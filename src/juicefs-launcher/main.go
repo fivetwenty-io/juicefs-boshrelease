@@ -81,6 +81,13 @@ type config struct {
 		// BackupMeta is the interval in seconds between metadata backups to the
 		// object storage. 0 turns the backups off.
 		BackupMeta int `json:"backupMeta"`
+		// PidFile, when set, is where a mount records the client before the
+		// launcher replaces itself with JuiceFS. The record is one line that
+		// holds the PID, the start time in clock ticks since boot, and the
+		// boot id. Exec keeps the PID and the start time, so the record names
+		// the JuiceFS client, which rewrites its process title and so cannot
+		// be found by its arguments.
+		PidFile string `json:"pidFile"`
 	} `json:"volume"`
 	// Encryption is the encryption at rest of the object store data. Format
 	// stores the RSA key from RSAKeyFile in the metadata of a new filesystem,
@@ -703,6 +710,11 @@ func runWith(mode, configPath string, runner command.Runner, signals <-chan os.S
 		if err := deviceCheck(); err != nil {
 			return err
 		}
+		if cfg.Volume.PidFile != "" {
+			if err := recordClient(cfg.Volume.PidFile); err != nil {
+				return fmt.Errorf("record the JuiceFS client: %w", err)
+			}
+		}
 	}
 	if err := runSequence(runner, commands, env, signals); err != nil {
 		// config saves nothing unless every check passes, so a failed run
@@ -716,6 +728,49 @@ func runWith(mode, configPath string, runner command.Runner, signals <-chan os.S
 		reportFormatDrift(runner, cfg, metaURL, env, signals)
 	}
 	return nil
+}
+
+// recordClient writes the PID, start time, and boot id of this process to the
+// path, which a mount then hands to JuiceFS through exec. A client whose
+// record cannot be written is never started, because nothing could find it
+// after its driver died. The record replaces an earlier one in one rename.
+func recordClient(path string) error {
+	stat, err := os.ReadFile("/proc/self/stat")
+	if err != nil {
+		return err
+	}
+	// The command name can hold spaces and parentheses, so the fields that
+	// follow it are counted from the last parenthesis. The start time is the
+	// 22nd field.
+	end := strings.LastIndexByte(string(stat), ')')
+	if end < 0 {
+		return errors.New("cannot parse /proc/self/stat")
+	}
+	fields := strings.Fields(string(stat[end+1:]))
+	if len(fields) < 20 {
+		return errors.New("cannot parse /proc/self/stat")
+	}
+	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := fmt.Fprintf(tmp, "%d %s %s\n", os.Getpid(), fields[19], strings.TrimSpace(string(boot))); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0644); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 func main() {

@@ -164,6 +164,49 @@ var _ = Describe("Volume lifecycle", func() {
 		Expect(v.proc).NotTo(BeIdenticalTo(crashed))
 		Expect(v.references()).To(Equal(2))
 	})
+	It("waits for the FUSE server that a dead supervisor left to exit, and then starts a fresh client", func() {
+		create()
+		mounts.MountedReturns(true, nil)
+		Expect(call(d.handleMount, nameRequest{Name: testVolumeID})["Err"]).To(BeEmpty())
+		// The supervisor died, and Wait is still giving its FUSE server time to
+		// flush. That server detached the mount when it got TERM, so the
+		// mountpoint is a plain directory.
+		child.LeaderExitedReturns(true)
+		mounts.MountedReturns(false, nil)
+		next := &fakes.FakeProcess{}
+		nextExited := make(chan error, 1)
+		next.WaitStub = func() error { return <-nextExited }
+		next.LeaderExitedReturns(false)
+		factory.NewReturns(next)
+		response := make(chan map[string]any, 1)
+		go func() { response <- call(d.handleMount, nameRequest{Name: testVolumeID}) }()
+		Consistently(response, 200*time.Millisecond).ShouldNot(Receive())
+		Expect(factory.NewCallCount()).To(Equal(1))
+		mounts.MountedReturns(true, nil)
+		exited <- nil
+		var got map[string]any
+		Eventually(response).Should(Receive(&got))
+		Expect(got["Err"]).To(BeEmpty())
+		Expect(got["Mountpoint"]).To(Equal(filepath.Join(d.mountRoot, testVolumeID)))
+		Expect(factory.NewCallCount()).To(Equal(2))
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		Expect(d.volumes[testVolumeID].proc.cmd).To(BeIdenticalTo(next))
+		Expect(d.volumes[testVolumeID].references()).To(Equal(2))
+	})
+	It("fails a Mount when the running client no longer serves its mountpoint", func() {
+		create()
+		mounts.MountedReturns(true, nil)
+		Expect(call(d.handleMount, nameRequest{Name: testVolumeID})["Err"]).To(BeEmpty())
+		mounts.MountedReturns(false, nil)
+		response := call(d.handleMount, nameRequest{Name: uniqueName(testVolumeID, containerA)})
+		Expect(response["Err"]).To(ContainSubstring("not mounted"))
+		Expect(response["Mountpoint"]).To(Or(BeNil(), BeEquivalentTo("")))
+		mounts.MountedReturns(false, errors.New("mountinfo unavailable"))
+		Expect(call(d.handleMount, nameRequest{Name: testVolumeID})["Err"]).To(ContainSubstring("mountinfo unavailable"))
+		Expect(factory.NewCallCount()).To(Equal(1))
+		Expect(d.volumes[testVolumeID].references()).To(Equal(1))
+	})
 	It("recovers stale mounts without inventing references", func() {
 		create()
 		mounts.MountedReturns(true, nil)

@@ -141,4 +141,21 @@ var _ = Describe("Grace for a client's left-behind FUSE server", func() {
 		_ = client.Wait()
 		Expect(marker).To(BeAnExistingFile(), "Wait killed the FUSE server before its flush ended")
 	})
+	It("reports that the client exited while Wait still waits for the processes it left", func() {
+		marker := filepath.Join(GinkgoT().TempDir(), "flushed")
+		pidFile := filepath.Join(GinkgoT().TempDir(), "child.pid")
+		child := "trap 'sleep 0.5; echo flushed > " + marker + "; exit 0' TERM; : > " + marker + ".ready; while :; do sleep 0.05; done"
+		script := "/bin/sh -c \"" + child + "\" & echo $! > " + pidFile + "; while [ ! -e " + marker + ".ready ]; do sleep 0.01; done; kill -KILL $$"
+		client := (process.FactoryImpl{Grace: time.Minute}).New("/bin/sh", "-c", script)
+		Expect(client.LeaderExited()).To(BeFalse())
+		Expect(client.Start()).To(Succeed())
+		orphanPid(pidFile)
+		waited := make(chan struct{})
+		go func() { _ = client.Wait(); close(waited) }()
+		Eventually(client.LeaderExited).Should(BeTrue())
+		Expect(waited).NotTo(BeClosed())
+		Expect(marker).NotTo(BeAnExistingFile())
+		Eventually(waited, 5*time.Second).Should(BeClosed())
+		Expect(marker).To(BeAnExistingFile())
+	})
 })

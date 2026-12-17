@@ -10,14 +10,15 @@ import (
 )
 
 // waitExited blocks until the process has exited, and leaves it to be reaped.
-func waitExited(pid int) {
+// It reports that it waited.
+func waitExited(pid int) bool {
 	const pPID, wNoWait = 1, 0x1000000
 	// siginfo_t is 128 bytes on every Linux architecture.
 	var info [128]byte
 	for {
 		_, _, errno := syscall.Syscall6(syscall.SYS_WAITID, pPID, uintptr(pid), uintptr(unsafe.Pointer(&info[0])), syscall.WEXITED|wNoWait, 0, 0)
 		if errno != syscall.EINTR {
-			return
+			return true
 		}
 	}
 }

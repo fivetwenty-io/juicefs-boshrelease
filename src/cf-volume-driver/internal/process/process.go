@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -20,6 +21,9 @@ type Process interface {
 	Wait() error
 	Signal(os.Signal) error
 	Kill() error
+	// LeaderExited reports whether the client itself has exited. Wait can
+	// still be stopping the processes that the client left behind.
+	LeaderExited() bool
 }
 
 type Factory interface {
@@ -78,7 +82,11 @@ type command struct {
 	// process once the client is reaped and its group is empty.
 	mu     sync.Mutex
 	reaped bool
+	// leaderExited is set once the client itself has exited.
+	leaderExited atomic.Bool
 }
+
+func (c *command) LeaderExited() bool { return c.leaderExited.Load() }
 
 func (c *command) Start() error { return c.cmd.Start() }
 
@@ -114,7 +122,9 @@ func (c *command) signalGroup(sig syscall.Signal) error {
 // never share the cache with one that is still alive.
 func (c *command) Wait() error {
 	pid := c.cmd.Process.Pid
-	waitExited(pid)
+	if waitExited(pid) {
+		c.leaderExited.Store(true)
+	}
 	if groupAlive(pid) {
 		_ = c.signalGroup(syscall.SIGTERM)
 		deadline := time.Now().Add(c.grace)
@@ -129,5 +139,6 @@ func (c *command) Wait() error {
 	defer c.mu.Unlock()
 	err := c.cmd.Wait()
 	c.reaped = true
+	c.leaderExited.Store(true)
 	return err
 }

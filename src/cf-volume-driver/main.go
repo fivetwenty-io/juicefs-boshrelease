@@ -1039,13 +1039,17 @@ func (d *driver) launch(id, subdir string) (*mountProcess, string, error) {
 	// the client and every process of its group have exited, so the record
 	// then names nothing that lives. It is gone before the next client for the
 	// volume can start, because that client waits for the reap.
+	client := d.clientFactory().New(launcherBin, "mount", configPath)
 	cleanup := func() {
 		cleanupConfig()
+		if leader, others := client.Orphans(); len(others) > 0 {
+			log.Printf("volume driver: JuiceFS client for %s at %s lost its supervisor (pid %d), and its FUSE server (pids %s) was stopped and reaped", id, mountpoint, leader, joinPIDs(others))
+		}
 		if err := dirs.Remove(process.ClientRecordPath(mountpoint)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			log.Printf("volume driver: remove the client record of %s: %v", id, err)
 		}
 	}
-	proc, err := startMountProcess(d.clientFactory().New(launcherBin, "mount", configPath), cleanup)
+	proc, err := startMountProcess(client, cleanup)
 	if err != nil {
 		return nil, "", err
 	}
@@ -1766,4 +1770,13 @@ func validSubdir(subdir, id string) bool {
 func write(w http.ResponseWriter, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(value)
+}
+
+// joinPIDs formats PIDs for a log line, separated by a comma and a space.
+func joinPIDs(pids []int) string {
+	parts := make([]string, len(pids))
+	for i, pid := range pids {
+		parts[i] = strconv.Itoa(pid)
+	}
+	return strings.Join(parts, ", ")
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -25,6 +26,11 @@ type Process interface {
 	// LeaderExited reports whether the client itself has exited. Wait can
 	// still be stopping the processes that the client left behind.
 	LeaderExited() bool
+	// Orphans reports the client's PID and the PIDs of the processes of its
+	// group that were still running when the client exited, which Wait then
+	// stopped and reaped. It returns a zero PID before Start, and no other
+	// PID unless the client died before the rest of its group.
+	Orphans() (leader int, others []int)
 }
 
 type Factory interface {
@@ -102,6 +108,20 @@ type command struct {
 	reaped bool
 	// leaderExited is set once the client itself has exited.
 	leaderExited atomic.Bool
+	// orphans holds the PIDs of the group's other processes that were alive
+	// when the client exited. Wait sets it before it signals them.
+	orphans atomic.Pointer[[]int]
+}
+
+func (c *command) Orphans() (int, []int) {
+	if c.cmd.Process == nil {
+		return 0, nil
+	}
+	var others []int
+	if found := c.orphans.Load(); found != nil {
+		others = slices.Clone(*found)
+	}
+	return c.cmd.Process.Pid, others
 }
 
 func (c *command) LeaderExited() bool { return c.leaderExited.Load() }
@@ -143,7 +163,8 @@ func (c *command) Wait() error {
 	if waitExited(pid) {
 		c.leaderExited.Store(true)
 	}
-	if groupAlive(pid) {
+	if members := groupMembers(pid); len(members) > 0 {
+		c.orphans.Store(&members)
 		_ = c.signalGroup(syscall.SIGTERM)
 		deadline := time.Now().Add(c.grace)
 		for groupAlive(pid) {

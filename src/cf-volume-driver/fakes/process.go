@@ -29,6 +29,18 @@ type FakeProcess struct {
 	leaderExitedReturnsOnCall map[int]struct {
 		result1 bool
 	}
+	OrphansStub        func() (int, []int)
+	orphansMutex       sync.RWMutex
+	orphansArgsForCall []struct {
+	}
+	orphansReturns struct {
+		result1 int
+		result2 []int
+	}
+	orphansReturnsOnCall map[int]struct {
+		result1 int
+		result2 []int
+	}
 	SignalStub        func(os.Signal) error
 	signalMutex       sync.RWMutex
 	signalArgsForCall []struct {
@@ -168,6 +180,62 @@ func (fake *FakeProcess) LeaderExitedReturnsOnCall(i int, result1 bool) {
 	fake.leaderExitedReturnsOnCall[i] = struct {
 		result1 bool
 	}{result1}
+}
+
+func (fake *FakeProcess) Orphans() (int, []int) {
+	fake.orphansMutex.Lock()
+	ret, specificReturn := fake.orphansReturnsOnCall[len(fake.orphansArgsForCall)]
+	fake.orphansArgsForCall = append(fake.orphansArgsForCall, struct {
+	}{})
+	stub := fake.OrphansStub
+	fakeReturns := fake.orphansReturns
+	fake.recordInvocation("Orphans", []interface{}{})
+	fake.orphansMutex.Unlock()
+	if stub != nil {
+		return stub()
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *FakeProcess) OrphansCallCount() int {
+	fake.orphansMutex.RLock()
+	defer fake.orphansMutex.RUnlock()
+	return len(fake.orphansArgsForCall)
+}
+
+func (fake *FakeProcess) OrphansCalls(stub func() (int, []int)) {
+	fake.orphansMutex.Lock()
+	defer fake.orphansMutex.Unlock()
+	fake.OrphansStub = stub
+}
+
+func (fake *FakeProcess) OrphansReturns(result1 int, result2 []int) {
+	fake.orphansMutex.Lock()
+	defer fake.orphansMutex.Unlock()
+	fake.OrphansStub = nil
+	fake.orphansReturns = struct {
+		result1 int
+		result2 []int
+	}{result1, result2}
+}
+
+func (fake *FakeProcess) OrphansReturnsOnCall(i int, result1 int, result2 []int) {
+	fake.orphansMutex.Lock()
+	defer fake.orphansMutex.Unlock()
+	fake.OrphansStub = nil
+	if fake.orphansReturnsOnCall == nil {
+		fake.orphansReturnsOnCall = make(map[int]struct {
+			result1 int
+			result2 []int
+		})
+	}
+	fake.orphansReturnsOnCall[i] = struct {
+		result1 int
+		result2 []int
+	}{result1, result2}
 }
 
 func (fake *FakeProcess) Signal(arg1 os.Signal) error {

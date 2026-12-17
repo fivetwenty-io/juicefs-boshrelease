@@ -9,10 +9,16 @@ set -euo pipefail
 RUN_DIR=/var/vcap/sys/run/juicefs-volume
 LOG_DIR=/var/vcap/sys/log/juicefs-volume
 PIDFILE=${RUN_DIR}/juicefs-volume.pid
-# PREVIOUS_PIDFILE holds the PID of the client before this one while start
-# stops what is left of it, so that a stop during that wait can finish it.
-PREVIOUS_PIDFILE=${RUN_DIR}/juicefs-volume.previous.pid
-JOB_DIR=/var/vcap/jobs/juicefs-volume
+# RECORD names the client of this job. Start writes it for its own process,
+# which goes on to become the launcher and then JuiceFS, so the record names
+# each of them. The line holds the PID, the start time of the process in
+# clock ticks since boot, and the boot id. Exec keeps the PID and the start
+# time, and no two processes of one boot share both, so the record cannot
+# name a process that later took the PID.
+RECORD=${RUN_DIR}/juicefs-volume.record
+# PREVIOUS_RECORD names the clients before this one while start stops what is
+# left of them, so that a stop during that wait can finish them.
+PREVIOUS_RECORD=${RUN_DIR}/juicefs-volume.previous.record
 MOUNT_POINT=<%= "'" + p('juicefs.volume.mount_point').gsub("'") { %q('\'') } + "'" %>
 STOP_TIMEOUT=<%= stop_timeout %>
 
@@ -28,44 +34,62 @@ clear_stale_mount() {
   fi
 }
 
-# A pidfile can outlive its process, and the kernel can give that PID to an
-# unrelated process, so no PID from a pidfile is signaled unless it is still
-# one of this job's processes. client reports whether the PID is a JuiceFS
-# client of this job's mount point. JuiceFS keeps the arguments the launcher
-# gave it, and the mount point is the last of them.
-client() {
-  local -a args
-  [ "$(cat "/proc/$1/comm" 2>/dev/null)" = juicefs ] || return 1
-  { mapfile -d '' -t args < "/proc/$1/cmdline"; } 2>/dev/null || return 1
-  [ "${#args[@]}" -gt 0 ] && [ "${args[-1]}" = "$MOUNT_POINT" ]
+BOOT_ID=$(</proc/sys/kernel/random/boot_id)
+
+# proc_stat prints the state, process group, and start time of the PID, and
+# fails when there is no such process. The command name can hold spaces and
+# parentheses, so the fields are counted from the last parenthesis.
+proc_stat() {
+  local stat
+  local -a fields
+  { stat=$(<"/proc/$1/stat"); } 2>/dev/null || return 1
+  read -r -a fields <<< "${stat##*) }"
+  echo "${fields[0]} ${fields[2]} ${fields[19]}"
 }
 
-# ours reports whether the PID is a live process of this job. Before the
-# launcher replaces itself with JuiceFS, the process runs the ctl script, the
-# mount script, or the launcher, and each of them names a file of this job.
+# A record can outlive its process, and the kernel can give that PID to an
+# unrelated process, so no PID is signaled unless it is still the recorded
+# process. JuiceFS rewrites its process title, which cuts the mount point off
+# its command line, so the record and not the command line identifies it.
+# ours reports whether the PID, start time, and boot id name a live process.
+# A record without a start time comes from an older pidfile, and then only
+# the command name of a JuiceFS client counts.
 ours() {
-  local -a args
-  local arg
-  client "$1" && return 0
-  { mapfile -d '' -t args < "/proc/$1/cmdline"; } 2>/dev/null || return 1
-  for arg in "${args[@]:1}"; do
-    case $arg in
-      "$JOB_DIR/bin/ctl" | "$JOB_DIR/bin/mount" | "$JOB_DIR/config/config.json") return 0 ;;
-    esac
-  done
-  return 1
+  local state pgid start comm
+  read -r state pgid start < <(proc_stat "$1") || return 1
+  case $state in Z | X) return 1 ;; esac
+  if [ -z "$2" ]; then
+    { comm=$(<"/proc/$1/comm"); } 2>/dev/null || return 1
+    [ "$comm" = juicefs ]
+  else
+    [ "$3" = "$BOOT_ID" ] && [ "$start" = "$2" ]
+  fi
 }
 
 # The launcher replaces itself with JuiceFS and leads a process group whose id
-# is the PID in the pidfile. JuiceFS runs its FUSE server as a child of its own
+# is the recorded PID. JuiceFS runs its FUSE server as a child of its own
 # supervisor, and that child stays in the group even when the supervisor is
-# gone, so the group reaches every JuiceFS process of this job.
+# gone, so the group reaches every JuiceFS process of this job. The kernel
+# gives no new process a PID that a process group still uses, so while any
+# member is left, the group is the one the recorded process led.
 group_clients() {
-  local member
-  for member in $(pgrep -g "$1" || true); do
-    # A stale pidfile can hold a PID that now leads an unrelated group, so
-    # only this job's JuiceFS clients count.
-    if client "$member"; then
+  local leader=$1 recorded=$2 boot=$3 member state pgid start comm
+  [ -z "$recorded" ] || [ "$boot" = "$BOOT_ID" ] || return 0
+  if read -r state pgid start < <(proc_stat "$leader"); then
+    # A process that took the recorded PID leads a group of its own.
+    if [ -n "$recorded" ]; then
+      [ "$start" = "$recorded" ] || return 0
+    else
+      ours "$leader" "" || return 0
+    fi
+  fi
+  for member in $(pgrep -g "$leader" || true); do
+    read -r state pgid start < <(proc_stat "$member") || continue
+    case $state in Z | X) continue ;; esac
+    { comm=$(<"/proc/$member/comm"); } 2>/dev/null || continue
+    # Only JuiceFS processes that started after the recorded one count.
+    [ "$pgid" = "$leader" ] && [ "$comm" = juicefs ] || continue
+    if [ -z "$recorded" ] || [ "$start" -ge "$recorded" ]; then
       echo "$member"
     fi
   done
@@ -82,59 +106,94 @@ process_tree() {
 }
 
 running() {
-  { kill -0 "$1" 2>/dev/null && ours "$1"; } || [ -n "$(group_clients "$1")" ]
+  ours "$@" || [ -n "$(group_clients "$@")" ]
 }
 
-# stop_clients stops the job process with the PID and every JuiceFS process of
-# its group. JuiceFS detaches the mount and flushes buffered writes on TERM.
-# While a file is open, it waits 30 seconds after TERM, then flushes the writes
-# it still buffers, and only then exits. A kill before that flush ends loses
-# those writes, so the wait leaves the flush at least 30 seconds before the
-# mount is detached and the processes are killed.
+# stop_clients stops the job process that the PID, start time, and boot id
+# name, and every JuiceFS process of its group. JuiceFS detaches the mount
+# and flushes buffered writes on TERM. While a file is open, it waits 30
+# seconds after TERM, then flushes the writes it still buffers, and only then
+# exits. A kill before that flush ends loses those writes, so the wait leaves
+# the flush at least 30 seconds before the mount is detached and the
+# processes are killed.
 stop_clients() {
   local pid=$1 waited pids
-  if kill -0 "$pid" 2>/dev/null && ours "$pid"; then
+  if ours "$@"; then
     kill -TERM "$pid" 2>/dev/null || true
   else
     # The supervisor is gone, so its FUSE server gets TERM itself.
-    mapfile -t pids < <(group_clients "$pid")
+    mapfile -t pids < <(group_clients "$@")
     [ "${#pids[@]}" -eq 0 ] || kill -TERM "${pids[@]}" 2>/dev/null || true
   fi
   for (( waited = 0; waited < STOP_TIMEOUT; waited++ )); do
-    running "$pid" || return 0
+    running "$@" || return 0
     sleep 1
   done
   echo "JuiceFS did not exit within ${STOP_TIMEOUT} seconds of TERM; detaching the mount and killing it" \
     >> "$LOG_DIR/juicefs-volume.stderr.log"
   umount -l "$MOUNT_POINT" 2>/dev/null || true
-  mapfile -t pids < <(group_clients "$pid"; kill -0 "$pid" 2>/dev/null && ours "$pid" && process_tree "$pid")
+  mapfile -t pids < <(group_clients "$@"; ours "$@" && process_tree "$pid")
   [ "${#pids[@]}" -eq 0 ] || kill -KILL "${pids[@]}" 2>/dev/null || true
   # A supervisor can start a new FUSE server between the listing and the
   # kill, so the group is killed once more as a whole.
-  if [ -n "$(group_clients "$pid")" ]; then
+  if [ -n "$(group_clients "$@")" ]; then
     kill -KILL -- "-$pid" 2>/dev/null || true
   fi
+}
+
+# recorded prints the clients that the records name, one "PID start boot"
+# line each. Before the first start of this version, only a pidfile with a
+# bare PID names the client.
+recorded() {
+  local file
+  for file in "$RECORD" "$PREVIOUS_RECORD"; do
+    [ -s "$file" ] && cat "$file"
+  done
+  if [ ! -e "$RECORD" ] && [ -s "$PIDFILE" ]; then
+    cat "$PIDFILE"
+  fi
+  return 0
+}
+
+# stop_recorded stops every recorded client other than this process.
+stop_recorded() {
+  local pid start boot
+  while read -r pid start boot; do
+    if [[ "$pid" =~ ^[0-9]+$ ]] && [ "$pid" != $$ ]; then
+      stop_clients "$pid" "${start:-}" "${boot:-}"
+    fi
+  done < <(printf '%s\n' "$1")
+}
+
+# write_record replaces the file with the lines in one rename, so that a
+# reader never sees a partial record.
+write_record() {
+  printf '%s\n' "$2" > "$1.tmp"
+  mv -f "$1.tmp" "$1"
 }
 
 case "${1:-}" in
   start)
     install -d -m 0755 "$RUN_DIR" "$LOG_DIR"
-    previous=
-    if [ -s "$PIDFILE" ]; then
-      previous=$(<"$PIDFILE")
+    previous=$(recorded)
+    # The clients before this one are recorded apart before the record names
+    # this process, so that no client is ever left without a record.
+    if [ -n "$previous" ]; then
+      write_record "$PREVIOUS_RECORD" "$previous"
     fi
+    write_record "$RECORD" "$$ $(proc_stat $$ | cut -d ' ' -f 3) $BOOT_ID"
     # Monit waits for the pidfile process to appear, so it is written before
     # the wait below.
     rm -f "$PIDFILE"
     echo $$ > "$PIDFILE"
-    # Monit runs start only when the pidfile process is gone, but a FUSE server
-    # of that process can still serve the mount, and a second client must never
-    # share its cache. A PID that an unrelated process took counts as gone.
-    if [[ "$previous" =~ ^[0-9]+$ ]] && [ "$previous" != $$ ] && ! { kill -0 "$previous" 2>/dev/null && ours "$previous"; }; then
-      echo "$previous" > "$PREVIOUS_PIDFILE"
-      stop_clients "$previous"
+    # Monit runs start when it finds no pidfile process, but a client of an
+    # earlier start, or the FUSE server of one, can still serve the mount, and
+    # a second client must never share its cache. Each of them gets TERM and
+    # time to flush first.
+    if [ -n "$previous" ]; then
+      stop_recorded "$previous"
     fi
-    rm -f "$PREVIOUS_PIDFILE"
+    rm -f "$PREVIOUS_RECORD"
     clear_stale_mount
     install -d -m 0755 "$MOUNT_POINT"
     install -d -m 0700 /var/vcap/data/juicefs-volume/cache
@@ -144,20 +203,8 @@ case "${1:-}" in
       2>> "$LOG_DIR/juicefs-volume.stderr.log"
     ;;
   stop)
-    pid=
-    if [ -s "$PIDFILE" ]; then
-      pid=$(<"$PIDFILE")
-    fi
-    if [[ "$pid" =~ ^[0-9]+$ ]]; then
-      stop_clients "$pid"
-    fi
-    if [ -s "$PREVIOUS_PIDFILE" ]; then
-      pid=$(<"$PREVIOUS_PIDFILE")
-      if [[ "$pid" =~ ^[0-9]+$ ]]; then
-        stop_clients "$pid"
-      fi
-    fi
-    rm -f "$PIDFILE" "$PREVIOUS_PIDFILE"
+    stop_recorded "$(recorded)"
+    rm -f "$PIDFILE" "$RECORD" "$PREVIOUS_RECORD"
     clear_stale_mount
     ;;
   *)

@@ -5,6 +5,7 @@ require 'open3'
 require 'tmpdir'
 require 'fileutils'
 require 'ostruct'
+require 'shellwords'
 require 'minitest/autorun'
 
 ROOT = File.expand_path('..', __dir__)
@@ -106,7 +107,8 @@ class VolumeLifecycleTemplatesTest < Minitest::Test
     assert_valid_bash(ctl)
     assert_includes ctl, 'STOP_TIMEOUT=120'
     assert_includes ctl, "MOUNT_POINT='/var/vcap/data/juicefs-volume/mount'"
-    assert_includes ctl[ctl.index('  stop)')..], 'stop_clients "$pid"'
+    assert_includes ctl[ctl.index('  stop)')..], 'stop_recorded'
+    assert_includes ctl[ctl.index('stop_recorded() {')..], 'stop_clients "$pid" "${start:-}" "${boot:-}"'
     stop = ctl[ctl.index('stop_clients() {')..ctl.index('case "${1:-}" in')]
     term = stop.index('kill -TERM')
     wait = stop.index('STOP_TIMEOUT', term)
@@ -115,29 +117,40 @@ class VolumeLifecycleTemplatesTest < Minitest::Test
     assert term && wait && detach && kill, 'stop must TERM, wait, detach the mount, then KILL'
   end
 
-  # The launcher leads a process group whose id is the pidfile PID, and the
+  # The launcher leads a process group whose id is the recorded PID, and the
   # FUSE server of JuiceFS stays in it after its supervisor is gone.
   def test_stop_reaches_every_juicefs_process_of_the_client_group
     ctl = render('ctl.erb')
-    assert_includes ctl, 'pgrep -g "$1"'
-    assert_includes ctl, 'if client "$member"; then'
+    assert_includes ctl, 'pgrep -g "$leader"'
+    assert_includes ctl, '[ "$pgid" = "$leader" ] && [ "$comm" = juicefs ] || continue'
+    assert_includes ctl, 'if [ -z "$recorded" ] || [ "$start" -ge "$recorded" ]; then'
     stop = ctl[ctl.index('stop_clients() {')..ctl.index('case "${1:-}" in')]
     assert_includes stop, 'kill -KILL -- "-$pid"'
-    assert_includes ctl, "running() {\n  { kill -0 \"$1\" 2>/dev/null && ours \"$1\"; } || [ -n \"$(group_clients \"$1\")\" ]"
+    assert_includes ctl, "running() {\n  ours \"$@\" || [ -n \"$(group_clients \"$@\")\" ]"
+  end
+
+  # JuiceFS rewrites its process title, so the ctl finds its client through
+  # the record and never through the command line.
+  def test_ctl_identifies_its_client_by_record_and_not_by_command_line
+    ctl = render('ctl.erb')
+    refute_includes ctl, '/cmdline'
+    assert_includes ctl, '[ "$3" = "$BOOT_ID" ] && [ "$start" = "$2" ]'
   end
 
   def test_start_stops_juicefs_processes_that_outlived_the_previous_client
     ctl = render('ctl.erb')
     start = ctl[ctl.index('  start)')..ctl.index('  stop)')]
+    previous = start.index('write_record "$PREVIOUS_RECORD" "$previous"')
+    record = start.index('write_record "$RECORD" "$$ ')
     pidfile = start.index('echo $$ > "$PIDFILE"')
-    stragglers = start.index('stop_clients "$previous"')
+    stragglers = start.index('stop_recorded "$previous"')
     clear = start.index('clear_stale_mount')
-    assert pidfile && stragglers && clear && pidfile < stragglers && stragglers < clear,
-           'start must write its pidfile, stop the previous client group, and then clear the stale mount'
-    assert_includes start, '! { kill -0 "$previous" 2>/dev/null && ours "$previous"; }'
-    assert_includes start, 'echo "$previous" > "$PREVIOUS_PIDFILE"'
+    assert previous && record && pidfile && stragglers && clear &&
+           previous < record && record < pidfile && pidfile < stragglers && stragglers < clear,
+           'start must record the previous clients, record itself, write its pidfile, stop the previous clients, and then clear the stale mount'
     stop = ctl[ctl.index('  stop)')..]
-    assert_includes stop, 'pid=$(<"$PREVIOUS_PIDFILE")'
+    assert_includes stop, 'stop_recorded "$(recorded)"'
+    assert_includes stop, 'rm -f "$PIDFILE" "$RECORD" "$PREVIOUS_RECORD"'
   end
 
   def test_start_clears_a_stale_mount_before_creating_the_mount_point
@@ -178,8 +191,9 @@ class VolumeLifecycleTemplatesTest < Minitest::Test
   end
 
   # The stop specs run the rendered ctl against real processes, with the job's
-  # run, log, and job directories moved into a temporary directory. They need
-  # /proc, so they run only on Linux.
+  # run, log, job, and cache directories moved into a temporary directory and
+  # /dev/null standing in for /dev/fuse. They need /proc, so they run only on
+  # Linux.
   def with_sandboxed_ctl
     skip 'needs /proc' unless File.exist?('/proc/self/cmdline')
     Dir.mktmpdir do |dir|
@@ -188,6 +202,8 @@ class VolumeLifecycleTemplatesTest < Minitest::Test
         .gsub('/var/vcap/sys/run/juicefs-volume', File.join(dir, 'run'))
         .gsub('/var/vcap/sys/log/juicefs-volume', File.join(dir, 'log'))
         .gsub('/var/vcap/jobs/juicefs-volume', File.join(dir, 'job'))
+        .gsub('/var/vcap/data/juicefs-volume/cache', File.join(dir, 'cache'))
+        .gsub('/dev/fuse', '/dev/null')
       %w[run log job/bin bin].each { |sub| FileUtils.mkdir_p(File.join(dir, sub)) }
       File.write(File.join(dir, 'ctl'), ctl)
       # A link named juicefs gives a stand-in shell the command name of a
@@ -200,16 +216,22 @@ class VolumeLifecycleTemplatesTest < Minitest::Test
         sleep 0.2
         pid
       end
-      stop = lambda do |pid, previous = nil|
-        File.write(File.join(dir, 'run', 'juicefs-volume.pid'), "#{pid}\n")
-        File.write(File.join(dir, 'run', 'juicefs-volume.previous.pid'), "#{previous}\n") if previous
+      run = lambda do |command|
         began = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-        _, status = Open3.capture2e('timeout', '30', 'bash', File.join(dir, 'ctl'), 'stop')
-        assert status.success?, 'ctl stop failed or did not finish'
+        _, status = Open3.capture2e('timeout', '30', 'bash', File.join(dir, 'ctl'), command)
+        assert status.success?, "ctl #{command} failed or did not finish"
         Process.clock_gettime(Process::CLOCK_MONOTONIC) - began
       end
+      # stop writes the records that ctl start would have written, and runs
+      # ctl stop.
+      stop = lambda do |record, previous = nil|
+        File.write(File.join(dir, 'run', 'juicefs-volume.pid'), "#{record.split.first}\n")
+        File.write(File.join(dir, 'run', 'juicefs-volume.record'), "#{record}\n")
+        File.write(File.join(dir, 'run', 'juicefs-volume.previous.record'), "#{previous}\n") if previous
+        run.call('stop')
+      end
       begin
-        yield dir, mount_point, spawn, stop
+        yield dir, mount_point, spawn, stop, run
       ensure
         spawned.each do |pid, waiter|
           Process.kill('KILL', -pid) rescue nil
@@ -223,25 +245,88 @@ class VolumeLifecycleTemplatesTest < Minitest::Test
     File.exist?("/proc/#{pid}/cmdline") && !File.read("/proc/#{pid}/cmdline").empty?
   end
 
+  # record is the line that ctl start writes for a process: its PID, its start
+  # time, and the boot id. An offset makes it name an earlier process that
+  # had the same PID.
+  def record(pid, offset = 0)
+    start = File.read("/proc/#{pid}/stat").split(') ').last.split[19].to_i + offset
+    "#{pid} #{start} #{File.read('/proc/sys/kernel/random/boot_id').strip}"
+  end
+
+  def wait_for(path)
+    50.times do
+      return if File.exist?(path)
+      sleep 0.1
+    end
+    flunk "#{path} never appeared"
+  end
+
+  # install_client makes the job's mount script run a stand-in client. Like
+  # JuiceFS 1.4.2, which rewrites its process title, the stand-in does not end
+  # its command line with the mount point, which the title cuts off.
+  def install_client(dir, mount_point, script)
+    mount = File.join(dir, 'job', 'bin', 'mount')
+    File.write(mount, "#!/bin/bash\nexec #{File.join(dir, 'bin', 'juicefs')} -c #{Shellwords.escape(script)} juicefs --no-agent mount --foreground #{Shellwords.escape(mount_point[0..-5])}\n")
+    File.chmod(0755, mount)
+  end
+
+  def flusher(marker)
+    "trap 'sleep 0.5; echo flushed > #{marker}; exit 0' TERM; : > #{marker}.ready; while :; do sleep 0.1; done"
+  end
+
+  def test_stop_sends_term_to_a_client_whose_title_hides_its_mount_point_and_waits_for_its_flush
+    with_sandboxed_ctl do |dir, mount_point, spawn, _stop, run|
+      marker = File.join(dir, 'flushed')
+      install_client(dir, mount_point, flusher(marker))
+      client = spawn.call('bash', File.join(dir, 'ctl'), 'start')
+      wait_for("#{marker}.ready")
+      refute_includes File.read("/proc/#{client}/cmdline").split("\0"), mount_point
+      took = run.call('stop')
+      assert File.exist?(marker), 'stop did not send the client TERM, or did not wait for its flush'
+      refute alive?(client), 'stop left the JuiceFS client running'
+      assert_operator took, :>=, 0.5
+      refute File.exist?(File.join(dir, 'run', 'juicefs-volume.record')), 'stop left the record behind'
+    end
+  end
+
+  def test_start_stops_the_fuse_server_that_a_dead_client_left_before_it_starts_another
+    with_sandboxed_ctl do |dir, mount_point, spawn, _stop, _run|
+      marker = File.join(dir, 'flushed')
+      server_pid = File.join(dir, 'server.pid')
+      juicefs = File.join(dir, 'bin', 'juicefs')
+      install_client(dir, mount_point, "#{juicefs} -c #{Shellwords.escape(flusher(marker))} juicefs mount & echo $! > #{server_pid}; wait")
+      client = spawn.call('bash', File.join(dir, 'ctl'), 'start')
+      wait_for("#{marker}.ready")
+      server = File.read(server_pid).to_i
+      Process.kill('KILL', client)
+      started = File.join(dir, 'started')
+      install_client(dir, mount_point, "if kill -0 #{server} 2>/dev/null; then echo shared > #{started}; else echo alone > #{started}; fi; while :; do sleep 0.1; done")
+      spawn.call('bash', File.join(dir, 'ctl'), 'start')
+      wait_for(started)
+      assert File.exist?(marker), 'start did not send the FUSE server TERM, or did not wait for its flush'
+      assert_equal "alone\n", File.read(started), 'a second client started beside the FUSE server of the first'
+    end
+  end
+
   def test_stop_never_signals_a_process_that_took_a_stale_pid
-    with_sandboxed_ctl do |dir, _mount_point, spawn, stop|
+    with_sandboxed_ctl do |dir, _mount_point, spawn, stop, _run|
       unrelated = spawn.call('sleep', '300')
-      other_client = spawn.call(File.join(dir, 'bin', 'juicefs'), '-c', 'while :; do sleep 0.1; done', 'mount', File.join(dir, 'other'))
-      took = stop.call(unrelated, other_client)
-      assert alive?(unrelated), 'stop signaled an unrelated process whose pid was in the pidfile'
-      assert alive?(other_client), 'stop signaled a JuiceFS client of another mount point'
+      other_client = spawn.call(File.join(dir, 'bin', 'juicefs'), '-c', 'sleep 300 & while :; do sleep 0.1; done', 'juicefs', 'mount')
+      took = stop.call(record(unrelated, -1), record(other_client, -1))
+      assert alive?(unrelated), 'stop signaled an unrelated process whose pid was in the record'
+      assert alive?(other_client), 'stop signaled a JuiceFS process that took the pid of a recorded client'
       assert_operator took, :<, 10, 'stop waited on processes that are not the job\'s'
     end
   end
 
-  def test_stop_still_stops_the_job_processes_named_in_its_pidfiles
-    with_sandboxed_ctl do |dir, mount_point, spawn, stop|
+  def test_stop_still_stops_the_job_processes_named_in_its_records
+    with_sandboxed_ctl do |dir, _mount_point, spawn, stop, _run|
       mount = File.join(dir, 'job', 'bin', 'mount')
       File.write(mount, "trap 'exit 0' TERM\nwhile :; do sleep 0.1; done\n")
       script = spawn.call('bash', mount)
-      client = spawn.call(File.join(dir, 'bin', 'juicefs'), '-c', "trap 'exit 0' TERM; while :; do sleep 0.1; done", 'mount', mount_point)
-      took = stop.call(client, script)
-      refute alive?(client), 'stop left the JuiceFS client of the mount point running'
+      client = spawn.call(File.join(dir, 'bin', 'juicefs'), '-c', "trap 'exit 0' TERM; while :; do sleep 0.1; done", 'juicefs', 'mount')
+      took = stop.call(record(client), record(script))
+      refute alive?(client), 'stop left the JuiceFS client running'
       refute alive?(script), 'stop left the job\'s mount script running'
       assert_operator took, :<, 10
     end

@@ -107,6 +107,7 @@ type driver struct {
 	stop            chan struct{}
 	processes       process.Factory
 	mounts          process.Mounts
+	survivors       process.Survivors
 	dirs            process.Directories
 	shutdownTimeout time.Duration
 	bootID          func() string
@@ -613,10 +614,8 @@ func (d *driver) currentBootID() string {
 // recoverMounts runs once at startup, before the driver serves requests. A
 // mount still present at a volume's mountpoint belongs to the previous driver
 // process. Either its client died with that process and the mount is stale,
-// or the client survived and still serves the containers that bind-mounted
-// it. A lazy detach frees the mountpoint for a fresh client and leaves those
-// containers' own mounts, and a surviving client, in place until the
-// containers go away. No container reference is carried over, so an Unmount
+// or the client survived. A surviving client is stopped, and a lazy detach
+// then frees the mountpoint for a fresh client. No container reference is carried over, so an Unmount
 // from one of those containers finds no reference and cannot stop the fresh
 // client. Plain-name counts are kept, because they absorb the Unmounts of the
 // containers that mounted before the restart.
@@ -624,7 +623,19 @@ func (d *driver) currentBootID() string {
 // A mount under the mount root that no volume in the state file names is
 // detached too, along with its directory, so that a dead mount survives
 // neither a lost state entry nor a driver restart.
+//
+// A client that survived the previous driver process is stopped first, with
+// the same TERM and stop timeout as any other client, so that it flushes what
+// it buffers. Detaching its mount alone would leave it running unseen beside
+// the fresh client, on the same cache directory.
 func (d *driver) recoverMounts() error {
+	survivors, err := d.survivorStopper().Stop(d.mountRoot, d.processShutdownTimeout())
+	if err != nil {
+		return fmt.Errorf("stop JuiceFS clients that a previous driver process left: %w", err)
+	}
+	for _, mountpoint := range survivors {
+		log.Printf("volume driver: stopped the JuiceFS client that a previous driver process left at %s", mountpoint)
+	}
 	stale, err := d.mountSystem().MountedUnder(d.mountRoot)
 	if err != nil {
 		return err
@@ -1574,6 +1585,13 @@ func (d *driver) directories() process.Directories {
 		return d.dirs
 	}
 	return hostDirectories{}
+}
+
+func (d *driver) survivorStopper() process.Survivors {
+	if d.survivors != nil {
+		return d.survivors
+	}
+	return process.SurvivorsImpl{}
 }
 
 func (d *driver) mountSystem() process.Mounts {

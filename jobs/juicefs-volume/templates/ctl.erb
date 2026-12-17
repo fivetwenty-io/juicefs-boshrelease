@@ -12,6 +12,7 @@ PIDFILE=${RUN_DIR}/juicefs-volume.pid
 # PREVIOUS_PIDFILE holds the PID of the client before this one while start
 # stops what is left of it, so that a stop during that wait can finish it.
 PREVIOUS_PIDFILE=${RUN_DIR}/juicefs-volume.previous.pid
+JOB_DIR=/var/vcap/jobs/juicefs-volume
 MOUNT_POINT=<%= "'" + p('juicefs.volume.mount_point').gsub("'") { %q('\'') } + "'" %>
 STOP_TIMEOUT=<%= stop_timeout %>
 
@@ -27,6 +28,34 @@ clear_stale_mount() {
   fi
 }
 
+# A pidfile can outlive its process, and the kernel can give that PID to an
+# unrelated process, so no PID from a pidfile is signaled unless it is still
+# one of this job's processes. client reports whether the PID is a JuiceFS
+# client of this job's mount point. JuiceFS keeps the arguments the launcher
+# gave it, and the mount point is the last of them.
+client() {
+  local -a args
+  [ "$(cat "/proc/$1/comm" 2>/dev/null)" = juicefs ] || return 1
+  { mapfile -d '' -t args < "/proc/$1/cmdline"; } 2>/dev/null || return 1
+  [ "${#args[@]}" -gt 0 ] && [ "${args[-1]}" = "$MOUNT_POINT" ]
+}
+
+# ours reports whether the PID is a live process of this job. Before the
+# launcher replaces itself with JuiceFS, the process runs the ctl script, the
+# mount script, or the launcher, and each of them names a file of this job.
+ours() {
+  local -a args
+  local arg
+  client "$1" && return 0
+  { mapfile -d '' -t args < "/proc/$1/cmdline"; } 2>/dev/null || return 1
+  for arg in "${args[@]:1}"; do
+    case $arg in
+      "$JOB_DIR/bin/ctl" | "$JOB_DIR/bin/mount" | "$JOB_DIR/config/config.json") return 0 ;;
+    esac
+  done
+  return 1
+}
+
 # The launcher replaces itself with JuiceFS and leads a process group whose id
 # is the PID in the pidfile. JuiceFS runs its FUSE server as a child of its own
 # supervisor, and that child stays in the group even when the supervisor is
@@ -35,8 +64,8 @@ group_clients() {
   local member
   for member in $(pgrep -g "$1" || true); do
     # A stale pidfile can hold a PID that now leads an unrelated group, so
-    # only JuiceFS processes count.
-    if [ "$(cat "/proc/$member/comm" 2>/dev/null)" = juicefs ]; then
+    # only this job's JuiceFS clients count.
+    if client "$member"; then
       echo "$member"
     fi
   done
@@ -53,7 +82,7 @@ process_tree() {
 }
 
 running() {
-  kill -0 "$1" 2>/dev/null || [ -n "$(group_clients "$1")" ]
+  { kill -0 "$1" 2>/dev/null && ours "$1"; } || [ -n "$(group_clients "$1")" ]
 }
 
 # stop_clients stops the job process with the PID and every JuiceFS process of
@@ -64,7 +93,7 @@ running() {
 # mount is detached and the processes are killed.
 stop_clients() {
   local pid=$1 waited pids
-  if kill -0 "$pid" 2>/dev/null; then
+  if kill -0 "$pid" 2>/dev/null && ours "$pid"; then
     kill -TERM "$pid" 2>/dev/null || true
   else
     # The supervisor is gone, so its FUSE server gets TERM itself.
@@ -78,7 +107,7 @@ stop_clients() {
   echo "JuiceFS did not exit within ${STOP_TIMEOUT} seconds of TERM; detaching the mount and killing it" \
     >> "$LOG_DIR/juicefs-volume.stderr.log"
   umount -l "$MOUNT_POINT" 2>/dev/null || true
-  mapfile -t pids < <(group_clients "$pid"; kill -0 "$pid" 2>/dev/null && process_tree "$pid")
+  mapfile -t pids < <(group_clients "$pid"; kill -0 "$pid" 2>/dev/null && ours "$pid" && process_tree "$pid")
   [ "${#pids[@]}" -eq 0 ] || kill -KILL "${pids[@]}" 2>/dev/null || true
   # A supervisor can start a new FUSE server between the listing and the
   # kill, so the group is killed once more as a whole.
@@ -100,8 +129,8 @@ case "${1:-}" in
     echo $$ > "$PIDFILE"
     # Monit runs start only when the pidfile process is gone, but a FUSE server
     # of that process can still serve the mount, and a second client must never
-    # share its cache.
-    if [[ "$previous" =~ ^[0-9]+$ ]] && [ "$previous" != $$ ] && ! kill -0 "$previous" 2>/dev/null; then
+    # share its cache. A PID that an unrelated process took counts as gone.
+    if [[ "$previous" =~ ^[0-9]+$ ]] && [ "$previous" != $$ ] && ! { kill -0 "$previous" 2>/dev/null && ours "$previous"; }; then
       echo "$previous" > "$PREVIOUS_PIDFILE"
       stop_clients "$previous"
     fi

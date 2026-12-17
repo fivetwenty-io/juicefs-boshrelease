@@ -1035,7 +1035,17 @@ func (d *driver) launch(id, subdir string) (*mountProcess, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	proc, err := startMountProcess(d.clientFactory().New(launcherBin, "mount", configPath), cleanupConfig)
+	// The cleanup runs once the client is reaped, and Wait returns only after
+	// the client and every process of its group have exited, so the record
+	// then names nothing that lives. It is gone before the next client for the
+	// volume can start, because that client waits for the reap.
+	cleanup := func() {
+		cleanupConfig()
+		if err := dirs.Remove(process.ClientRecordPath(mountpoint)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			log.Printf("volume driver: remove the client record of %s: %v", id, err)
+		}
+	}
+	proc, err := startMountProcess(d.clientFactory().New(launcherBin, "mount", configPath), cleanup)
 	if err != nil {
 		return nil, "", err
 	}

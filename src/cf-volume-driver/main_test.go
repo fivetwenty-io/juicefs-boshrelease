@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/cloudfoundry/juicefs-release/src/cf-volume-driver/fakes"
+	"github.com/cloudfoundry/juicefs-release/src/cf-volume-driver/internal/process"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -103,6 +104,26 @@ var _ = Describe("Volume lifecycle", func() {
 		Expect(d.volumes).To(BeEmpty())
 		Expect(call(d.handleRemove, nameRequest{Name: testVolumeID})["Err"]).To(BeEmpty())
 		Expect(d.volumes).To(BeEmpty())
+	})
+	It("removes the client record once a stopped client is reaped, and never while the client runs", func() {
+		create()
+		mounts.MountedReturns(true, nil)
+		Expect(call(d.handleMount, nameRequest{Name: testVolumeID})["Err"]).To(BeEmpty())
+		// The launcher writes the record before it execs JuiceFS.
+		record := process.ClientRecordPath(filepath.Join(d.mountRoot, testVolumeID))
+		Expect(os.WriteFile(record, []byte("1234 5678 boot\n"), 0600)).To(Succeed())
+		var seenWhileRunning bool
+		child.SignalStub = func(os.Signal) error {
+			_, err := os.Stat(record)
+			seenWhileRunning = err == nil
+			exited <- nil
+			return nil
+		}
+		// A shutdown stops the client and keeps the volume and its references.
+		d.unmountAll()
+		Expect(d.volumes).To(HaveKey(testVolumeID))
+		Expect(seenWhileRunning).To(BeTrue())
+		Expect(record).NotTo(BeAnExistingFile())
 	})
 	It("hands the user mapping and the background job setting to the launcher with each mount", func() {
 		d.baseConfig["volume"].(map[string]any)["allSquash"] = "2000:2000"

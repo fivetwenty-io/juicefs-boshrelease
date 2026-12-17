@@ -256,7 +256,8 @@ func subcommand(args []string) string {
 	return ""
 }
 
-const juicefsBinary = "/var/vcap/packages/juicefs/bin/juicefs"
+// juicefsBinary is a variable so that the exec specs can stand in for JuiceFS.
+var juicefsBinary = "/var/vcap/packages/juicefs/bin/juicefs"
 
 // validateSquash accepts "<uid>:<gid>" where both IDs are from 1 to
 // 2147483647. The SQL metadata engines map JuiceFS's 32-bit unsigned IDs to a
@@ -551,6 +552,15 @@ func storageEnvironment(cfg config, inherited []string) ([]string, error) {
 	return env, nil
 }
 
+// withVariable sets the variable in env and removes every other copy of it.
+// The launcher replaces itself with JuiceFS for a mount, and a Go program such
+// as JuiceFS reads the first copy of a repeated variable, so an inherited copy
+// would otherwise beat the value that the launcher sets.
+func withVariable(env []string, key, value string) []string {
+	env = slices.DeleteFunc(env, func(entry string) bool { return strings.HasPrefix(entry, key+"=") })
+	return append(env, key+"="+value)
+}
+
 func run(mode, configPath string, extra ...string) error {
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT)
@@ -657,17 +667,26 @@ func runWith(mode, configPath string, runner command.Runner, signals <-chan os.S
 	if err != nil {
 		return err
 	}
-	env = append(env, "META_PASSWORD="+cfg.Metadata.Password, "ACCESS_KEY="+cfg.Storage.AccessKey, "SECRET_KEY="+cfg.Storage.SecretKey, "SESSION_TOKEN="+cfg.Storage.SessionToken)
 	// Every client of an encrypted filesystem decrypts the stored RSA key with
-	// this passphrase, so every mode passes it, and an empty one replaces any
-	// inherited value.
-	env = append(env, "JFS_RSA_PASSPHRASE="+cfg.Encryption.Passphrase)
-	// The release owns its default trust roots rather than relying on stemcell files.
-	env = append(env, "SSL_CERT_FILE=/var/vcap/packages/ca-certificates/certs/ca-certificates.crt", "SSL_CERT_DIR=/var/vcap/packages/ca-certificates/no-system-certs")
+	// JFS_RSA_PASSPHRASE, so every mode passes it, and an empty one replaces any
+	// inherited value. The release owns its default trust roots rather than
+	// relying on stemcell files, and a configured CA file replaces them.
+	certFile := "/var/vcap/packages/ca-certificates/certs/ca-certificates.crt"
 	if cfg.Storage.CACert != "" && cfg.Storage.CAFile != "" {
-		env = append(env, "SSL_CERT_FILE="+cfg.Storage.CAFile)
+		certFile = cfg.Storage.CAFile
 	} else if cfg.Blobstore.CAFile != "" {
-		env = append(env, "SSL_CERT_FILE="+cfg.Blobstore.CAFile)
+		certFile = cfg.Blobstore.CAFile
+	}
+	for _, variable := range [][2]string{
+		{"META_PASSWORD", cfg.Metadata.Password},
+		{"ACCESS_KEY", cfg.Storage.AccessKey},
+		{"SECRET_KEY", cfg.Storage.SecretKey},
+		{"SESSION_TOKEN", cfg.Storage.SessionToken},
+		{"JFS_RSA_PASSPHRASE", cfg.Encryption.Passphrase},
+		{"SSL_CERT_FILE", certFile},
+		{"SSL_CERT_DIR", "/var/vcap/packages/ca-certificates/no-system-certs"},
+	} {
+		env = withVariable(env, variable[0], variable[1])
 	}
 	if mode == "mount" {
 		if err := deviceCheck(); err != nil {

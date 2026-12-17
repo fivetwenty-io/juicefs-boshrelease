@@ -135,6 +135,8 @@ class VolumeLifecycleTemplatesTest < Minitest::Test
       assert_raises(RuntimeError) { render('ctl.erb', 'juicefs.volume.stop_timeout' => value) }
     end
     assert_includes render('ctl.erb', 'juicefs.volume.stop_timeout' => 240), 'STOP_TIMEOUT=240'
+    # BOSH treats a nil property as unset, so it takes the spec default.
+    assert_includes render('ctl.erb', 'juicefs.volume.stop_timeout' => nil), 'STOP_TIMEOUT=120'
   end
 
   def test_mount_point_is_shell_quoted

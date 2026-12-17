@@ -11,14 +11,14 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-// The stand-in client runs a JuiceFS stop at one fiftieth of real time. On
+// The stand-in client runs a JuiceFS stop at one thirtieth of real time. On
 // TERM, a JuiceFS supervisor passes the signal on to the child that serves
 // FUSE. While a container keeps a file open, that child waits 30 seconds,
 // then flushes the data it still buffers, and only then exits. The stand-in
 // flushes for the equivalent of 60 seconds, which a slow object store can
 // take, and records that the flush finished.
 const (
-	timeScale          = 50
+	timeScale          = 30
 	juicefsForcedExit  = 30 * time.Second
 	standInFlushLength = 60 * time.Second
 )

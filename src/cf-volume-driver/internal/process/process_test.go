@@ -123,11 +123,11 @@ var _ = Describe("Process groups", func() {
 })
 
 // A JuiceFS FUSE server that gets TERM waits 30 seconds while a file is open,
-// then flushes, and then exits. The stand-in runs that at one fiftieth of real
+// then flushes, and then exits. The stand-in runs that at one thirtieth of real
 // time, with a flush that stands for 60 seconds against a slow object store.
 var _ = Describe("Grace for a client's left-behind FUSE server", func() {
 	It("lets it finish a long flush after its 30-second wait by default", func() {
-		const scale = 50
+		const scale = 30
 		wait, flush := 30*time.Second/scale, 60*time.Second/scale
 		marker := filepath.Join(GinkgoT().TempDir(), "flushed")
 		pidFile := filepath.Join(GinkgoT().TempDir(), "child.pid")

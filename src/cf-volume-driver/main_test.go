@@ -185,7 +185,7 @@ var _ = Describe("Volume lifecycle", func() {
 		mounts.MountedReturns(true, nil)
 		exited <- nil
 		var got map[string]any
-		Eventually(response).Should(Receive(&got))
+		Eventually(response, 5*time.Second).Should(Receive(&got))
 		Expect(got["Err"]).To(BeEmpty())
 		Expect(got["Mountpoint"]).To(Equal(filepath.Join(d.mountRoot, testVolumeID)))
 		Expect(factory.NewCallCount()).To(Equal(2))

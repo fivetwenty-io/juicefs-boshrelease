@@ -1338,9 +1338,9 @@ func (d *driver) stopProcess(p *mountProcess, mountpoint string) (killed bool, e
 
 // waitReaped waits, without a limit, for a killed client or a client whose
 // supervisor exited to be reaped, so that a new client for the volume never
-// starts while the old one may still be alive. A client stuck in the kernel can take a long time, so the wait
-// is logged at an interval to show which mount every request for the volume,
-// and a shutdown, is waiting on.
+// starts while the old one may still be alive. A client stuck in the kernel
+// can take a long time, so the wait is logged at an interval to show which
+// mount every request for the volume, and a shutdown, is waiting on.
 func (d *driver) waitReaped(p *mountProcess, mountpoint, after string) {
 	interval := d.reapLogInterval
 	if interval <= 0 {

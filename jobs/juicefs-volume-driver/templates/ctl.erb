@@ -5,6 +5,8 @@ set -euo pipefail
   raise 'juicefs.driver.listen_port must be an integer from 1 to 65535' unless listen_port.is_a?(Integer) && listen_port.between?(1, 65535)
   cache_retention_hours = p('juicefs.driver.cache_retention_hours')
   raise 'juicefs.driver.cache_retention_hours must be an integer from 1 to 87600' unless cache_retention_hours.is_a?(Integer) && cache_retention_hours.between?(1, 87600)
+  stop_timeout = p('juicefs.driver.stop_timeout')
+  raise 'juicefs.driver.stop_timeout must be an integer from 60 to 240' unless stop_timeout.is_a?(Integer) && stop_timeout.between?(60, 240)
 %>
 RUN_DIR=/var/vcap/sys/run/juicefs-volume-driver
 LOG_DIR=/var/vcap/sys/log/juicefs-volume-driver
@@ -17,6 +19,7 @@ case "${1:-}" in
     echo $$ > "$PIDFILE"
     export JUICEFS_DRIVER_ADDR="127.0.0.1:<%= listen_port %>"
     export JUICEFS_DRIVER_CACHE_RETENTION_HOURS="<%= cache_retention_hours %>"
+    export JUICEFS_DRIVER_STOP_TIMEOUT_SECONDS="<%= stop_timeout %>"
     exec /var/vcap/packages/cf-volume-driver/bin/cf-volume-driver \
       >> "$LOG_DIR/driver.stdout.log" 2>> "$LOG_DIR/driver.stderr.log"
     ;;

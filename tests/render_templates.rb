@@ -162,10 +162,11 @@ class VolumeLifecycleTemplatesTest < Minitest::Test
   end
 
   def test_stop_timeout_must_outlast_the_client_grace_period_and_fit_the_agent_stop_window
-    [30, 241, '120'].each do |value|
+    [30, 59, 241, '120'].each do |value|
       assert_raises(RuntimeError) { render('ctl.erb', 'juicefs.volume.stop_timeout' => value) }
     end
     assert_includes render('ctl.erb', 'juicefs.volume.stop_timeout' => 240), 'STOP_TIMEOUT=240'
+    assert_includes render('ctl.erb', 'juicefs.volume.stop_timeout' => 60), 'STOP_TIMEOUT=60'
     # BOSH treats a nil property as unset, so it takes the spec default.
     assert_includes render('ctl.erb', 'juicefs.volume.stop_timeout' => nil), 'STOP_TIMEOUT=120'
   end
@@ -855,6 +856,42 @@ class VolumeDriverTemplatesTest < Minitest::Test
     [0, -1, 87601, 1.5, '24', true, '24"; id; "'].each do |hours|
       assert_raises(RuntimeError, "cache_retention_hours #{hours.inspect}") { driver_ctl('juicefs.driver.cache_retention_hours' => hours) }
     end
+  end
+
+  def driver_monit(props = {})
+    RenderContext.new('juicefs-volume-driver', props).render_monit('juicefs-volume-driver')
+  end
+
+  # JuiceFS waits 30 seconds after TERM before its final flush, so the driver
+  # waits two minutes by default before it kills a mount client.
+  def test_driver_gives_each_mount_client_two_minutes_to_flush_and_exit_by_default
+    assert_includes driver_ctl, 'export JUICEFS_DRIVER_STOP_TIMEOUT_SECONDS="120"'
+    assert_includes driver_ctl('juicefs.driver.stop_timeout' => nil), 'export JUICEFS_DRIVER_STOP_TIMEOUT_SECONDS="120"'
+  end
+
+  def test_driver_passes_the_configured_stop_timeout
+    assert_includes driver_ctl('juicefs.driver.stop_timeout' => 60), 'export JUICEFS_DRIVER_STOP_TIMEOUT_SECONDS="60"'
+    assert_includes driver_ctl('juicefs.driver.stop_timeout' => 240), 'export JUICEFS_DRIVER_STOP_TIMEOUT_SECONDS="240"'
+  end
+
+  def test_driver_stop_timeout_leaves_room_for_the_flush_and_fits_the_agent_stop_window
+    [30, 59, 241, 0, -1, 90.5, '120', true, '120"; id; "'].each do |value|
+      assert_raises(RuntimeError, "stop_timeout #{value.inspect}") { driver_ctl('juicefs.driver.stop_timeout' => value) }
+    end
+  end
+
+  # A stop gives in-flight requests up to 30 seconds, then gives every mount
+  # client the stop timeout at once, so monit waits for both and 15 seconds
+  # more, which still fits the five minutes the BOSH agent waits.
+  def test_monit_stop_timeout_covers_the_request_drain_and_the_client_stop_timeout
+    assert_includes driver_monit, 'stop program "/var/vcap/jobs/juicefs-volume-driver/bin/ctl stop" with timeout 165 seconds'
+    assert_includes driver_monit('juicefs.driver.stop_timeout' => 240), 'with timeout 285 seconds'
+    assert_includes driver_monit('juicefs.driver.stop_timeout' => 60), 'with timeout 105 seconds'
+  end
+
+  def test_drain_returns_at_once_so_it_never_shortens_the_stop
+    drain = RenderContext.new('juicefs-volume-driver').render('juicefs-volume-driver', 'drain.erb')
+    assert_equal "0\n", Open3.capture2('bash', stdin_data: drain).first
   end
 end
 

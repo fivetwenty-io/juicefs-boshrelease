@@ -43,10 +43,11 @@ type Directories interface {
 }
 
 // DefaultGrace is how long Wait gives the processes that a client left behind
-// to exit on TERM before it kills them. A JuiceFS client forces its own exit
-// 30 seconds after TERM when a file is still open, and it flushes first, so
-// the grace period is a little longer than that.
-const DefaultGrace = 35 * time.Second
+// to exit on TERM before it kills them. A JuiceFS FUSE server that gets TERM
+// while a file is still open waits 30 seconds, then flushes the data it still
+// buffers, and only then exits, so the grace period leaves that flush 90
+// seconds after the wait.
+const DefaultGrace = 120 * time.Second
 
 // FactoryImpl starts each client in a process group of its own, so that the
 // driver can reach every process the client starts. A foreground JuiceFS

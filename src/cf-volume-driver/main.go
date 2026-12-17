@@ -195,6 +195,9 @@ func main() {
 	if d.cacheRetention, err = cacheRetentionFromEnv(); err != nil {
 		log.Fatal(err)
 	}
+	if d.shutdownTimeout, err = stopTimeoutFromEnv(); err != nil {
+		log.Fatal(err)
+	}
 	if err := d.load(); err != nil {
 		log.Fatal("restore driver state:", err)
 	}
@@ -984,24 +987,40 @@ func (d *driver) launch(id, subdir string) (*mountProcess, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	factory := d.processes
-	if factory == nil {
-		factory = process.FactoryImpl{}
-	}
-	proc := &mountProcess{cmd: factory.New(launcherBin, "mount", configPath), exited: make(chan struct{})}
-	if err := proc.cmd.Start(); err != nil {
-		cleanupConfig()
+	proc, err := startMountProcess(d.clientFactory().New(launcherBin, "mount", configPath), cleanupConfig)
+	if err != nil {
 		return nil, "", err
 	}
-	go func() {
-		proc.err = proc.cmd.Wait()
-		cleanupConfig()
-		close(proc.exited)
-	}()
 	if err := d.waitMounted(mountpoint, proc, 15*time.Second); err != nil {
 		return proc, mountpoint, err
 	}
 	return proc, mountpoint, nil
+}
+
+// startMountProcess starts the client and reaps it in the background. The
+// cleanup runs once the client is reaped, or at once when it cannot start.
+func startMountProcess(cmd process.Process, cleanup func()) (*mountProcess, error) {
+	proc := &mountProcess{cmd: cmd, exited: make(chan struct{})}
+	if err := cmd.Start(); err != nil {
+		cleanup()
+		return nil, err
+	}
+	go func() {
+		proc.err = cmd.Wait()
+		cleanup()
+		close(proc.exited)
+	}()
+	return proc, nil
+}
+
+// clientFactory starts clients that get the stop timeout as their grace
+// period, so that a FUSE server whose supervisor died has as long to flush as
+// a client that the driver stops.
+func (d *driver) clientFactory() process.Factory {
+	if d.processes != nil {
+		return d.processes
+	}
+	return process.FactoryImpl{Grace: d.processShutdownTimeout()}
 }
 
 // detachStale lazily detaches a mount that a client which is gone left at the
@@ -1444,11 +1463,38 @@ func (d *driver) writeMountConfig(id, subdir, mountpoint, cache string) error {
 
 type hostMounts struct{}
 
+// A JuiceFS client that gets TERM while a container keeps a file open waits
+// 30 seconds, then flushes the data it still buffers, and only then exits. The
+// stop timeout is how long the driver waits after TERM before it kills the
+// client's process group, so it covers that wait and leaves the flush at
+// least 30 seconds. The default leaves the flush 90 seconds. The job's monit
+// stop timeout and the five minutes that the BOSH agent waits for a job to
+// stop bound the largest value.
+const (
+	defaultStopTimeout    = 120 * time.Second
+	minStopTimeoutSeconds = 60
+	maxStopTimeoutSeconds = 240
+)
+
 func (d *driver) processShutdownTimeout() time.Duration {
 	if d.shutdownTimeout > 0 {
 		return d.shutdownTimeout
 	}
-	return 30 * time.Second
+	return defaultStopTimeout
+}
+
+// stopTimeoutFromEnv reads the stop timeout in whole seconds, which the job's
+// ctl script sets from juicefs.driver.stop_timeout.
+func stopTimeoutFromEnv() (time.Duration, error) {
+	value := os.Getenv("JUICEFS_DRIVER_STOP_TIMEOUT_SECONDS")
+	if value == "" {
+		return defaultStopTimeout, nil
+	}
+	seconds, err := strconv.Atoi(value)
+	if err != nil || seconds < minStopTimeoutSeconds || seconds > maxStopTimeoutSeconds {
+		return 0, fmt.Errorf("JUICEFS_DRIVER_STOP_TIMEOUT_SECONDS must be a whole number of seconds from %d to %d, not %q", minStopTimeoutSeconds, maxStopTimeoutSeconds, value)
+	}
+	return time.Duration(seconds) * time.Second, nil
 }
 
 func (hostMounts) Mounted(path string) (bool, error) { return isMounted(path) }

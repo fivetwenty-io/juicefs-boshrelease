@@ -2,8 +2,8 @@
 set -euo pipefail
 <%
   stop_timeout = p('juicefs.volume.stop_timeout')
-  unless stop_timeout.is_a?(Integer) && stop_timeout > 30 && stop_timeout <= 240
-    raise 'juicefs.volume.stop_timeout must be an integer greater than 30 and at most 240'
+  unless stop_timeout.is_a?(Integer) && stop_timeout.between?(60, 240)
+    raise 'juicefs.volume.stop_timeout must be an integer from 60 to 240'
   end
 %>
 RUN_DIR=/var/vcap/sys/run/juicefs-volume
@@ -58,9 +58,10 @@ running() {
 
 # stop_clients stops the job process with the PID and every JuiceFS process of
 # its group. JuiceFS detaches the mount and flushes buffered writes on TERM.
-# It forces its own exit 30 seconds after TERM, but it flushes again first, so
-# the wait is longer than that before the mount is detached and the processes
-# are killed.
+# While a file is open, it waits 30 seconds after TERM, then flushes the writes
+# it still buffers, and only then exits. A kill before that flush ends loses
+# those writes, so the wait leaves the flush at least 30 seconds before the
+# mount is detached and the processes are killed.
 stop_clients() {
   local pid=$1 waited pids
   if kill -0 "$pid" 2>/dev/null; then

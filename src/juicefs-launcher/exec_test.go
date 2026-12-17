@@ -8,7 +8,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -22,6 +24,9 @@ import (
 const (
 	launcherRole = "JUICEFS_LAUNCHER_TEST_LAUNCHER"
 	juicefsRole  = "JUICEFS_LAUNCHER_TEST_JUICEFS"
+	// stoppedRole runs a mount the way main does, and sends the launcher TERM
+	// while it checks the FUSE device, before it replaces itself.
+	stoppedRole = "JUICEFS_LAUNCHER_TEST_STOPPED"
 )
 
 // reportedVariables are the variables that the stand-in reports.
@@ -30,6 +35,9 @@ var reportedVariables = []string{"SSL_CERT_FILE", "SSL_CERT_DIR", "JFS_RSA_PASSP
 func TestMain(m *testing.M) {
 	if config := os.Getenv(launcherRole); config != "" {
 		os.Exit(launchForTest(config))
+	}
+	if config := os.Getenv(stoppedRole); config != "" {
+		os.Exit(stopBeforeExec(config))
 	}
 	if os.Getenv(juicefsRole) != "" {
 		reportEnvironment()
@@ -52,6 +60,27 @@ func launchForTest(config string) int {
 	runner, flush := runnerFor("mount", os.Stdout, os.Stderr)
 	defer flush()
 	err = runWith("mount", config, runner, make(chan os.Signal, 1), func() error { return nil })
+	fmt.Fprintln(os.Stderr, "the launcher did not replace itself:", err)
+	return 3
+}
+
+// stopBeforeExec runs a mount through run, as main does, and sends this
+// process TERM before the launcher replaces itself with JuiceFS.
+func stopBeforeExec(config string) int {
+	self, err := os.Executable()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 3
+	}
+	juicefsBinary = self
+	_ = os.Unsetenv(stoppedRole)
+	_ = os.Setenv(juicefsRole, "1")
+	fuseCheck = func() error {
+		_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+		time.Sleep(time.Second)
+		return nil
+	}
+	err = run("mount", config)
 	fmt.Fprintln(os.Stderr, "the launcher did not replace itself:", err)
 	return 3
 }
@@ -127,6 +156,22 @@ var _ = Describe("The environment that JuiceFS gets from a mount", func() {
 		seen := mount(inherited...)
 		Expect(seen).To(HaveKeyWithValue("SSL_CERT_FILE", "set=true copies=1 value=/var/vcap/jobs/juicefs-volume-driver/config/webdav-ca.crt"))
 		Expect(seen).To(HaveKeyWithValue("JFS_RSA_PASSPHRASE", "set=true copies=1 value="))
+	})
+
+	It("ends at once on a TERM that arrives before it replaces itself with JuiceFS", func() {
+		path := filepath.Join(GinkgoT().TempDir(), "config.json")
+		data, err := json.Marshal(cfg)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(os.WriteFile(path, data, 0600)).To(Succeed())
+		launcher := exec.Command(os.Args[0])
+		launcher.Env = append(os.Environ(), stoppedRole+"="+path)
+		output, err := launcher.Output()
+		Expect(err).To(HaveOccurred())
+		Expect(string(output)).To(BeEmpty(), "JuiceFS must not start")
+		status, ok := launcher.ProcessState.Sys().(syscall.WaitStatus)
+		Expect(ok).To(BeTrue())
+		Expect(status.Signaled()).To(BeTrue(), "the launcher exited with %v instead of ending on TERM", launcher.ProcessState)
+		Expect(status.Signal()).To(Equal(syscall.SIGTERM))
 	})
 
 	It("trusts the release's CA bundle when no CA is configured", func() {

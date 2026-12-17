@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"slices"
 	"strings"
 	"syscall"
@@ -77,12 +78,28 @@ func wait(cmd *exec.Cmd, signals <-chan os.Signal) error {
 	}
 }
 
+// beforeExec lets the specs act between the check and the exec.
+var beforeExec = func() {}
+
 // replace runs the command in place of this process, so that a signal sent to
 // this PID reaches the command itself. The command keeps this process's
 // streams and leads a process group whose id is this PID, so that a stop can
 // reach any process it starts, even one that outlives it. A stop signal that
-// is already waiting means that the command must not start at all.
+// is already waiting means that the command must not start at all. After that
+// check, TERM and INT go back to their default action, which ends this
+// process, so a stop signal that arrives before the exec cannot be caught and
+// then lost with the exec. A signal that the runtime caught just before the
+// reset can still reach the channel, so the channel is checked once more. A
+// caller that never catches the signals, as the launcher does for a mount,
+// has no such gap at all.
 func replace(path string, args, env []string, signals <-chan os.Signal) error {
+	select {
+	case sig := <-signals:
+		return fmt.Errorf("stopped by %s before %s started", sig, path)
+	default:
+	}
+	beforeExec()
+	signal.Reset(syscall.SIGTERM, syscall.SIGINT)
 	select {
 	case sig := <-signals:
 		return fmt.Errorf("stopped by %s before %s started", sig, path)

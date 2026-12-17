@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -22,6 +23,18 @@ func TestCommand(t *testing.T) {
 	switch os.Getenv(execHelper) {
 	case "group":
 		err := (command.ExecRunner{Exec: true}).Run("/bin/sh", []string{"-c", `echo "$$ $(cut -d" " -f5 /proc/$$/stat)"`}, os.Environ(), nil)
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(3)
+	case "late-stop":
+		// TERM arrives after the runner's check for a waiting stop signal and
+		// before the exec.
+		signals := make(chan os.Signal, 1)
+		signal.Notify(signals, syscall.SIGTERM)
+		command.SetBeforeExec(func() {
+			_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+			time.Sleep(200 * time.Millisecond)
+		})
+		err := (command.ExecRunner{Exec: true}).Run("/bin/sh", []string{"-c", "echo started"}, os.Environ(), signals)
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(3)
 	case "environment":
@@ -107,6 +120,12 @@ var _ = Describe("Exec runner", func() {
 		output, err := helper.Output()
 		Expect(err).NotTo(HaveOccurred())
 		Expect(strings.Fields(string(output))).To(ConsistOf("OTHER=kept", "VALUE=last"))
+	})
+	It("does not start the command when a stop signal arrives just before the exec", func() {
+		helper := exec.Command(os.Args[0], "-test.run=^TestCommand$")
+		helper.Env = append(os.Environ(), execHelper+"=late-stop")
+		output, _ := helper.Output()
+		Expect(string(output)).NotTo(ContainSubstring("started"))
 	})
 	It("does not replace this process when a stop signal is already waiting", func() {
 		signals := make(chan os.Signal, 1)

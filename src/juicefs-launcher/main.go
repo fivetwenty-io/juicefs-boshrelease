@@ -578,14 +578,25 @@ func withVariable(env []string, key, value string) []string {
 	return append(env, key+"="+value)
 }
 
+// run passes a stop signal on to the JuiceFS command that runs, and stops a
+// sequence of commands before the next one. A mount has no command to pass it
+// on to, because the launcher replaces itself with JuiceFS, so TERM and INT
+// keep their default action there and end the launcher at once until JuiceFS
+// takes over this PID.
 func run(mode, configPath string, extra ...string) error {
 	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT)
-	defer signal.Stop(signals)
+	if mode != "mount" {
+		signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT)
+		defer signal.Stop(signals)
+	}
 	runner, flush := runnerFor(mode, os.Stdout, os.Stderr)
 	defer flush()
-	return runWith(mode, configPath, runner, signals, checkFuse, extra...)
+	return runWith(mode, configPath, runner, signals, fuseCheck, extra...)
 }
+
+// fuseCheck is a variable so that the specs can act while the launcher checks
+// the FUSE device.
+var fuseCheck = checkFuse
 
 func checkFuse() error {
 	fuse, err := os.OpenFile("/dev/fuse", os.O_RDWR, 0)

@@ -665,7 +665,13 @@ func (d *driver) recoverMounts() error {
 		v.proc, v.Mountpoint, v.containers, v.creating, v.legacyCreating = nil, "", nil, nil, nil
 	}
 	d.forgetIdleVolumes()
-	return d.save()
+	// The mounts are already recovered, so a state file that cannot be
+	// written does not stop the driver. The state stays marked unsaved, and
+	// the maintenance pass and the next change both try the save again.
+	if err := d.save(); err != nil {
+		log.Printf("volume driver: save state after recovering mounts: %v", err)
+	}
+	return nil
 }
 
 // forgetIdleVolumes drops every volume that nothing references. Right after a

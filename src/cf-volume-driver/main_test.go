@@ -227,6 +227,24 @@ var _ = Describe("Volume lifecycle", func() {
 		survivors.StopStub = nil
 		Expect(d.recoverMounts()).To(MatchError(ContainSubstring("proc unavailable")))
 	})
+	It("keeps running when recovery cannot save its state, and saves it in a later maintenance pass", func() {
+		create()
+		d.volumes[testVolumeID].legacyRefs = 2
+		blocker := d.referencesPath() + ".tmp"
+		Expect(os.MkdirAll(blocker, 0700)).To(Succeed())
+		logs := &bytes.Buffer{}
+		log.SetOutput(logs)
+		DeferCleanup(func() { log.SetOutput(os.Stderr) })
+		Expect(d.recoverMounts()).To(Succeed())
+		Expect(d.unsaved).To(BeTrue())
+		Expect(logs.String()).To(ContainSubstring("save state"))
+		Expect(os.Remove(blocker)).To(Succeed())
+		d.maintain()
+		Expect(d.unsaved).To(BeFalse())
+		contents, err := os.ReadFile(d.referencesPath())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(contents)).To(ContainSubstring(`"` + testVolumeID + `":2`))
+	})
 	It("recovers stale mounts without inventing references", func() {
 		create()
 		mounts.MountedReturns(true, nil)

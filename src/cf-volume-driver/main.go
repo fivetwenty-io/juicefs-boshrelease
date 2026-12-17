@@ -627,7 +627,9 @@ func (d *driver) currentBootID() string {
 // A client that survived the previous driver process is stopped first, with
 // the same TERM and stop timeout as any other client, so that it flushes what
 // it buffers. Detaching its mount alone would leave it running unseen beside
-// the fresh client, on the same cache directory.
+// the fresh client, on the same cache directory. JuiceFS rewrites its process
+// title, so the driver finds such a client through the record that the
+// launcher wrote for it, and never through its command line.
 func (d *driver) recoverMounts() error {
 	survivors, err := d.survivorStopper().Stop(d.mountRoot, d.processShutdownTimeout())
 	if err != nil {
@@ -716,15 +718,16 @@ func (d *driver) forget(id string, v *volume) error {
 	return nil
 }
 
-// removeMountFiles deletes the volume's mountpoint directory and its client
-// configuration. The directory goes with os.Remove, which refuses a directory
+// removeMountFiles deletes the volume's mountpoint directory, its client
+// configuration, and its client record. The directory goes with os.Remove, which refuses a directory
 // that is not empty or is still a mountpoint, so a live or stale mount is
 // never traversed. The cache directory stays, because a later client for the
 // same volume reuses it, and it is marked as used now, so that maintain
 // removes it only once the retention period has passed.
 func (d *driver) removeMountFiles(id string) {
 	d.touchCache(id)
-	for _, path := range []string{filepath.Join(d.mountRoot, id), filepath.Join(d.mountRoot, id+".json")} {
+	mountpoint := filepath.Join(d.mountRoot, id)
+	for _, path := range []string{mountpoint, mountpoint + ".json", process.ClientRecordPath(mountpoint)} {
 		if err := d.directories().Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			log.Printf("volume driver: remove %s: %v", path, err)
 		}
@@ -1520,6 +1523,9 @@ func (d *driver) writeMountConfig(id, subdir, mountpoint, cache string) error {
 	volumeConfig["subdir"] = subdir
 	volumeConfig["mountPoint"] = mountpoint
 	volumeConfig["cacheDir"] = cache
+	// The launcher records the client there before it becomes JuiceFS, so
+	// that a later driver process can find the client if this one dies.
+	volumeConfig["pidFile"] = process.ClientRecordPath(mountpoint)
 	path := filepath.Join(d.mountRoot, id+".json")
 	encoded, err := json.Marshal(config)
 	if err != nil {

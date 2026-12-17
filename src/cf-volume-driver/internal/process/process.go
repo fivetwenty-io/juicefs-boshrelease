@@ -40,12 +40,21 @@ type Mounts interface {
 }
 
 // Survivors stops the JuiceFS clients that a previous driver process left
-// serving mountpoints directly under the root. Stop sends each one TERM,
-// kills any that is still running when the grace period ends, and returns
-// once all of them have exited. It returns their mountpoints.
+// serving mountpoints directly under the root. It finds them through the
+// records at ClientRecordPath. Stop sends each one TERM, kills any that is
+// still running when the grace period ends, and returns once all of them have
+// exited. It then removes the records and returns the clients' mountpoints.
 type Survivors interface {
 	Stop(root string, grace time.Duration) ([]string, error)
 }
+
+const recordSuffix = ".pid"
+
+// ClientRecordPath is where the launcher records the client of a mountpoint
+// before it becomes JuiceFS. The record is one line that holds the client's
+// PID, its start time in clock ticks since boot (the 22nd field of
+// /proc/<pid>/stat), and the boot id, separated by spaces.
+func ClientRecordPath(mountpoint string) string { return mountpoint + recordSuffix }
 
 // Directories creates and removes the driver's mount directories. A dead FUSE
 // mount fails stat with ENOTCONN, so both fail at its mountpoint until the

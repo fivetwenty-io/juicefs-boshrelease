@@ -516,6 +516,7 @@ var _ = Describe("Driver restart", func() {
 				Expect(d.save()).To(Succeed())
 				Expect(os.MkdirAll(filepath.Join(mountsDir(), testVolumeID), 0755)).To(Succeed())
 				Expect(os.WriteFile(filepath.Join(mountsDir(), testVolumeID+".json"), []byte("{}"), 0600)).To(Succeed())
+				Expect(os.WriteFile(filepath.Join(mountsDir(), testVolumeID+".pid"), []byte("1 1 boot\n"), 0644)).To(Succeed())
 				return d
 			}
 
@@ -526,6 +527,7 @@ var _ = Describe("Driver restart", func() {
 				Expect(persisted()).To(BeEmpty())
 				Expect(filepath.Join(mountsDir(), testVolumeID)).NotTo(BeADirectory())
 				Expect(filepath.Join(mountsDir(), testVolumeID+".json")).NotTo(BeAnExistingFile())
+				Expect(filepath.Join(mountsDir(), testVolumeID+".pid")).NotTo(BeAnExistingFile())
 			})
 
 			It("keeps a volume whose Create is still waiting for its Mount", func() {

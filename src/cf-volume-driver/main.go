@@ -1254,9 +1254,15 @@ func (d *driver) stopProcess(p *mountProcess, mountpoint string) (killed bool, e
 		case <-p.exited:
 			err = termErr
 		case <-time.After(d.processShutdownTimeout()):
-			killed = true
-			if killErr := p.cmd.Kill(); killErr != nil {
-				err = fmt.Errorf("kill after TERM did not stop it: %w", killErr)
+			// Wait can reap the client between the timeout and the kill, and
+			// the client then exited on its own.
+			switch killErr := p.cmd.Kill(); {
+			case errors.Is(killErr, os.ErrProcessDone):
+				err = termErr
+			case killErr != nil:
+				killed, err = true, fmt.Errorf("kill after TERM did not stop it: %w", killErr)
+			default:
+				killed = true
 			}
 			d.waitReaped(p, mountpoint)
 		}

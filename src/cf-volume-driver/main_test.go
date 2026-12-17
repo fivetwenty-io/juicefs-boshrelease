@@ -286,6 +286,28 @@ var _ = Describe("Volume lifecycle", func() {
 		Expect(child.KillCallCount()).To(Equal(1))
 		Expect(d.volumes).To(BeEmpty())
 	})
+	It("counts a client that exits on its own just as the stop timeout ends as stopped", func() {
+		create()
+		mounts.MountedReturns(true, nil)
+		Expect(call(d.handleMount, nameRequest{Name: testVolumeID})["Err"]).To(BeEmpty())
+		d.mu.Lock()
+		proc, mountpoint := d.volumes[testVolumeID].proc, d.volumes[testVolumeID].Mountpoint
+		d.mu.Unlock()
+		d.shutdownTimeout = time.Nanosecond
+		child.SignalStub = nil
+		exitChannel := exited
+		// Wait reaps the client after the timeout fires and before Kill runs,
+		// so Kill finds nothing left to kill.
+		child.KillStub = func() error {
+			exitChannel <- nil
+			Eventually(proc.exited).Should(BeClosed())
+			return os.ErrProcessDone
+		}
+		mounts.MountedReturns(false, nil)
+		killed, err := d.stopProcess(proc, mountpoint)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(killed).To(BeFalse())
+	})
 	It("logs while it waits for a killed client to exit, and starts no new client until it does", func() {
 		logs := &bytes.Buffer{}
 		var logsMu sync.Mutex

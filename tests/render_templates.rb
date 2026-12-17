@@ -106,12 +106,38 @@ class VolumeLifecycleTemplatesTest < Minitest::Test
     assert_valid_bash(ctl)
     assert_includes ctl, 'STOP_TIMEOUT=120'
     assert_includes ctl, "MOUNT_POINT='/var/vcap/data/juicefs-volume/mount'"
-    stop = ctl[ctl.index('  stop)')..]
+    assert_includes ctl[ctl.index('  stop)')..], 'stop_clients "$pid"'
+    stop = ctl[ctl.index('stop_clients() {')..ctl.index('case "${1:-}" in')]
     term = stop.index('kill -TERM')
     wait = stop.index('STOP_TIMEOUT', term)
     detach = stop.index('umount -l', wait)
     kill = stop.index('kill -KILL', detach)
     assert term && wait && detach && kill, 'stop must TERM, wait, detach the mount, then KILL'
+  end
+
+  # The launcher leads a process group whose id is the pidfile PID, and the
+  # FUSE server of JuiceFS stays in it after its supervisor is gone.
+  def test_stop_reaches_every_juicefs_process_of_the_client_group
+    ctl = render('ctl.erb')
+    assert_includes ctl, 'pgrep -g "$1"'
+    assert_includes ctl, '"/proc/$member/comm"'
+    stop = ctl[ctl.index('stop_clients() {')..ctl.index('case "${1:-}" in')]
+    assert_includes stop, 'kill -KILL -- "-$pid"'
+    assert_match(/running\(\) \{\n  kill -0 "\$1" 2>\/dev\/null \|\| \[ -n "\$\(group_clients "\$1"\)" \]/, ctl)
+  end
+
+  def test_start_stops_juicefs_processes_that_outlived_the_previous_client
+    ctl = render('ctl.erb')
+    start = ctl[ctl.index('  start)')..ctl.index('  stop)')]
+    pidfile = start.index('echo $$ > "$PIDFILE"')
+    stragglers = start.index('stop_clients "$previous"')
+    clear = start.index('clear_stale_mount')
+    assert pidfile && stragglers && clear && pidfile < stragglers && stragglers < clear,
+           'start must write its pidfile, stop the previous client group, and then clear the stale mount'
+    assert_includes start, '! kill -0 "$previous"'
+    assert_includes start, 'echo "$previous" > "$PREVIOUS_PIDFILE"'
+    stop = ctl[ctl.index('  stop)')..]
+    assert_includes stop, 'pid=$(<"$PREVIOUS_PIDFILE")'
   end
 
   def test_start_clears_a_stale_mount_before_creating_the_mount_point

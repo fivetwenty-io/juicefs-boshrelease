@@ -9,6 +9,9 @@ set -euo pipefail
 RUN_DIR=/var/vcap/sys/run/juicefs-volume
 LOG_DIR=/var/vcap/sys/log/juicefs-volume
 PIDFILE=${RUN_DIR}/juicefs-volume.pid
+# PREVIOUS_PIDFILE holds the PID of the client before this one while start
+# stops what is left of it, so that a stop during that wait can finish it.
+PREVIOUS_PIDFILE=${RUN_DIR}/juicefs-volume.previous.pid
 MOUNT_POINT=<%= "'" + p('juicefs.volume.mount_point').gsub("'") { %q('\'') } + "'" %>
 STOP_TIMEOUT=<%= stop_timeout %>
 
@@ -24,8 +27,23 @@ clear_stale_mount() {
   fi
 }
 
-# The launcher runs JuiceFS as a child, and JuiceFS runs its FUSE server as a
-# child of its own supervisor, so a forced stop has to reach the whole tree.
+# The launcher replaces itself with JuiceFS and leads a process group whose id
+# is the PID in the pidfile. JuiceFS runs its FUSE server as a child of its own
+# supervisor, and that child stays in the group even when the supervisor is
+# gone, so the group reaches every JuiceFS process of this job.
+group_clients() {
+  local member
+  for member in $(pgrep -g "$1" || true); do
+    # A stale pidfile can hold a PID that now leads an unrelated group, so
+    # only JuiceFS processes count.
+    if [ "$(cat "/proc/$member/comm" 2>/dev/null)" = juicefs ]; then
+      echo "$member"
+    fi
+  done
+}
+
+# Before the launcher makes its group, its JuiceFS commands are found through
+# their parents instead.
 process_tree() {
   local child
   echo "$1"
@@ -34,15 +52,63 @@ process_tree() {
   done
 }
 
+running() {
+  kill -0 "$1" 2>/dev/null || [ -n "$(group_clients "$1")" ]
+}
+
+# stop_clients stops the job process with the PID and every JuiceFS process of
+# its group. JuiceFS detaches the mount and flushes buffered writes on TERM.
+# It forces its own exit 30 seconds after TERM, but it flushes again first, so
+# the wait is longer than that before the mount is detached and the processes
+# are killed.
+stop_clients() {
+  local pid=$1 waited pids
+  if kill -0 "$pid" 2>/dev/null; then
+    kill -TERM "$pid" 2>/dev/null || true
+  else
+    # The supervisor is gone, so its FUSE server gets TERM itself.
+    mapfile -t pids < <(group_clients "$pid")
+    [ "${#pids[@]}" -eq 0 ] || kill -TERM "${pids[@]}" 2>/dev/null || true
+  fi
+  for (( waited = 0; waited < STOP_TIMEOUT; waited++ )); do
+    running "$pid" || return 0
+    sleep 1
+  done
+  echo "JuiceFS did not exit within ${STOP_TIMEOUT} seconds of TERM; detaching the mount and killing it" \
+    >> "$LOG_DIR/juicefs-volume.stderr.log"
+  umount -l "$MOUNT_POINT" 2>/dev/null || true
+  mapfile -t pids < <(group_clients "$pid"; kill -0 "$pid" 2>/dev/null && process_tree "$pid")
+  [ "${#pids[@]}" -eq 0 ] || kill -KILL "${pids[@]}" 2>/dev/null || true
+  # A supervisor can start a new FUSE server between the listing and the
+  # kill, so the group is killed once more as a whole.
+  if [ -n "$(group_clients "$pid")" ]; then
+    kill -KILL -- "-$pid" 2>/dev/null || true
+  fi
+}
+
 case "${1:-}" in
   start)
     install -d -m 0755 "$RUN_DIR" "$LOG_DIR"
+    previous=
+    if [ -s "$PIDFILE" ]; then
+      previous=$(<"$PIDFILE")
+    fi
+    # Monit waits for the pidfile process to appear, so it is written before
+    # the wait below.
+    rm -f "$PIDFILE"
+    echo $$ > "$PIDFILE"
+    # Monit runs start only when the pidfile process is gone, but a FUSE server
+    # of that process can still serve the mount, and a second client must never
+    # share its cache.
+    if [[ "$previous" =~ ^[0-9]+$ ]] && [ "$previous" != $$ ] && ! kill -0 "$previous" 2>/dev/null; then
+      echo "$previous" > "$PREVIOUS_PIDFILE"
+      stop_clients "$previous"
+    fi
+    rm -f "$PREVIOUS_PIDFILE"
     clear_stale_mount
     install -d -m 0755 "$MOUNT_POINT"
     install -d -m 0700 /var/vcap/data/juicefs-volume/cache
     test -c /dev/fuse || { echo "/dev/fuse is unavailable" >&2; exit 1; }
-    rm -f "$PIDFILE"
-    echo $$ > "$PIDFILE"
     exec /var/vcap/jobs/juicefs-volume/bin/mount \
       >> "$LOG_DIR/juicefs-volume.stdout.log" \
       2>> "$LOG_DIR/juicefs-volume.stderr.log"
@@ -52,24 +118,16 @@ case "${1:-}" in
     if [ -s "$PIDFILE" ]; then
       pid=$(<"$PIDFILE")
     fi
-    if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
-      # The launcher forwards TERM to JuiceFS, which detaches the mount and
-      # flushes buffered writes before it exits. JuiceFS forces its own exit 30
-      # seconds after TERM, but it flushes again first, so allow longer.
-      kill -TERM "$pid" 2>/dev/null || true
-      for (( waited = 0; waited < STOP_TIMEOUT; waited++ )); do
-        kill -0 "$pid" 2>/dev/null || break
-        sleep 1
-      done
-      if kill -0 "$pid" 2>/dev/null; then
-        echo "JuiceFS did not exit within ${STOP_TIMEOUT} seconds of TERM; detaching the mount and killing it" \
-          >> "$LOG_DIR/juicefs-volume.stderr.log"
-        umount -l "$MOUNT_POINT" 2>/dev/null || true
-        mapfile -t pids < <(process_tree "$pid")
-        kill -KILL "${pids[@]}" 2>/dev/null || true
+    if [[ "$pid" =~ ^[0-9]+$ ]]; then
+      stop_clients "$pid"
+    fi
+    if [ -s "$PREVIOUS_PIDFILE" ]; then
+      pid=$(<"$PREVIOUS_PIDFILE")
+      if [[ "$pid" =~ ^[0-9]+$ ]]; then
+        stop_clients "$pid"
       fi
     fi
-    rm -f "$PIDFILE"
+    rm -f "$PIDFILE" "$PREVIOUS_PIDFILE"
     clear_stale_mount
     ;;
   *)

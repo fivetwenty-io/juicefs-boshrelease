@@ -125,6 +125,34 @@ var _ = Describe("Volume lifecycle", func() {
 		Expect(seenWhileRunning).To(BeTrue())
 		Expect(record).NotTo(BeAnExistingFile())
 	})
+	It("logs the volume, the mountpoint, and the PIDs when it reaps a client whose supervisor died", func() {
+		logs := &bytes.Buffer{}
+		var logsMu sync.Mutex
+		log.SetOutput(lockedWriter{w: logs, mu: &logsMu})
+		DeferCleanup(func() { log.SetOutput(os.Stderr) })
+		logged := func() string { logsMu.Lock(); defer logsMu.Unlock(); return logs.String() }
+		create()
+		mounts.MountedReturns(true, nil)
+		Expect(call(d.handleMount, nameRequest{Name: testVolumeID})["Err"]).To(BeEmpty())
+		child.OrphansReturns(4321, []int{4322, 4323})
+		d.unmountAll()
+		mountpoint := filepath.Join(d.mountRoot, testVolumeID)
+		Expect(logged()).To(MatchRegexp(`volume driver: JuiceFS client for ` + testVolumeID + ` at ` + mountpoint + ` lost its supervisor \(pid 4321\), and its FUSE server \(pids 4322, 4323\) was stopped and reaped`))
+	})
+	It("logs nothing about a supervisor when the client left no process behind", func() {
+		logs := &bytes.Buffer{}
+		var logsMu sync.Mutex
+		log.SetOutput(lockedWriter{w: logs, mu: &logsMu})
+		DeferCleanup(func() { log.SetOutput(os.Stderr) })
+		create()
+		mounts.MountedReturns(true, nil)
+		Expect(call(d.handleMount, nameRequest{Name: testVolumeID})["Err"]).To(BeEmpty())
+		child.OrphansReturns(4321, nil)
+		d.unmountAll()
+		logsMu.Lock()
+		defer logsMu.Unlock()
+		Expect(logs.String()).NotTo(ContainSubstring("lost its supervisor"))
+	})
 	It("hands the user mapping and the background job setting to the launcher with each mount", func() {
 		d.baseConfig["volume"].(map[string]any)["allSquash"] = "2000:2000"
 		d.baseConfig["volume"].(map[string]any)["noBGJob"] = true

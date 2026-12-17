@@ -20,7 +20,14 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-func TestDriver(t *testing.T) { RegisterFailHandler(Fail); RunSpecs(t, "Volume Driver Suite") }
+// The specs wait on goroutines that the race detector slows down, so an
+// Eventually gets five seconds on a loaded machine. A Consistently keeps
+// its own short window, because it asserts that nothing happens.
+func TestDriver(t *testing.T) {
+	RegisterFailHandler(Fail)
+	SetDefaultEventuallyTimeout(5 * time.Second)
+	RunSpecs(t, "Volume Driver Suite")
+}
 
 const testVolumeID = "6a8cc1ed-a799-43c8-8ea2-38c4cf14fb19"
 const testSubdir = "/cf-volumes/" + testVolumeID

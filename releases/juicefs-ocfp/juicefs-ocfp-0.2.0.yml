@@ -1,0 +1,164 @@
+name: juicefs-ocfp
+version: 0.2.0
+commit_hash: 1ad6fd5
+uncommitted_changes: false
+jobs:
+- name: azure-postgres-auth-proxy
+  version: c93874c415b08f9af805a9b63550f53c28cdeb8cc5faadde0f0ea4f5e84dc2bd
+  fingerprint: c93874c415b08f9af805a9b63550f53c28cdeb8cc5faadde0f0ea4f5e84dc2bd
+  sha1: sha256:18082b5618c43477c8080b2c458d5454ff8ee6a91b18bd24677c9b463e11cd34
+  packages:
+  - azure-postgres-auth-proxy
+  - ca-certificates
+- name: blobstore
+  version: e9fed22a4934803e97c87cb608e70d9c4c406362e107ef7a0390a2705a7086f8
+  fingerprint: e9fed22a4934803e97c87cb608e70d9c4c406362e107ef7a0390a2705a7086f8
+  sha1: sha256:3e6f73aa587c92f1f6d40acabac0d3729b0461b22aa6089ba0cead3c0cc4cb49
+  packages:
+  - nginx_webdav
+- name: deregister-broker
+  version: a93a2dc538120deb9310ac66e8ed1a611e572e5b61dd829b0df4485ddba3ec0a
+  fingerprint: a93a2dc538120deb9310ac66e8ed1a611e572e5b61dd829b0df4485ddba3ec0a
+  sha1: sha256:6f913c16bc08e6b05888dda9ad31e312b8eaaa5b7aa5786ca67e1d82e8ea3c69
+  packages:
+  - broker-registration
+  - ca-certificates
+- name: format-volume
+  version: f049db02e9a270db0313b103d1ea14aa1e2487b1ad8083d11989495f2a0dc5d9
+  fingerprint: f049db02e9a270db0313b103d1ea14aa1e2487b1ad8083d11989495f2a0dc5d9
+  sha1: sha256:733b7df3f6857b249128ca2851f1f7b3007d8c26357f60342fc575512966723b
+  packages:
+  - juicefs
+  - juicefs-launcher
+  - ca-certificates
+- name: juicefs-acceptance-tests
+  version: f63b9d51467d4d43d600dc8885ecab894333a1cab29e7f7e31027baf967594d7
+  fingerprint: f63b9d51467d4d43d600dc8885ecab894333a1cab29e7f7e31027baf967594d7
+  sha1: sha256:8c04b669044d885384376b46435077db00ea815b2be83ca423dea2bd5bd1e58e
+  packages:
+  - juicefs-acceptance-tests
+  - ca-certificates
+- name: juicefs-broker
+  version: 538eb78a89846a22a83eb1d44179f02f959026c94dfa0e71dbc2d44a60060a79
+  fingerprint: 538eb78a89846a22a83eb1d44179f02f959026c94dfa0e71dbc2d44a60060a79
+  sha1: sha256:55c5eeaede92e97930685925769276694ef8ae715cea09491d7b394acd1c5ee5
+  packages:
+  - juicefs
+  - juicefs-launcher
+  - cf-volume-broker
+- name: juicefs-gateway
+  version: 9607a74b2da48890143186511d4a60f58ae6f8660340efe8e202d2dfab7c49c6
+  fingerprint: 9607a74b2da48890143186511d4a60f58ae6f8660340efe8e202d2dfab7c49c6
+  sha1: sha256:43e1ae9dd68675f8fab81da218fa8bc77299a91fda19416f8a715870927ed245
+  packages:
+  - juicefs
+- name: juicefs-volume
+  version: c4ca5dfbfd9baabea69a38bebea43bf47dc8ce6659e0f559b76f85d8cf94be66
+  fingerprint: c4ca5dfbfd9baabea69a38bebea43bf47dc8ce6659e0f559b76f85d8cf94be66
+  sha1: sha256:24e3d6b5910d94c77de6c81e9c93a5706852473fa377d21e01ba4fa1c0bc3b65
+  packages:
+  - juicefs
+  - juicefs-launcher
+  - ca-certificates
+- name: juicefs-volume-driver
+  version: 091eebad9cffc43f8da92e3879223462962eb2cbeedeca857086c3f36d1a6c17
+  fingerprint: 091eebad9cffc43f8da92e3879223462962eb2cbeedeca857086c3f36d1a6c17
+  sha1: sha256:8aa37546dd54a615911acca214ac6c788192d992eab59285f59729cb63dcabbb
+  packages:
+  - juicefs
+  - juicefs-launcher
+  - cf-volume-driver
+  - ca-certificates
+- name: juicefs-webdav
+  version: 08dbc6f6b685fc43361bf1726d2e0bec497790586d381707d465c91cbb775e93
+  fingerprint: 08dbc6f6b685fc43361bf1726d2e0bec497790586d381707d465c91cbb775e93
+  sha1: sha256:86cb169ae0668f7e5655d4145b9f31fc58348d152fe8b620238e6996af4d4e78
+  packages:
+  - juicefs
+- name: register-broker
+  version: d6cc93a54305f03bf6885c5fdded4b121b50d001be40bb94dbca0fc6563ce958
+  fingerprint: d6cc93a54305f03bf6885c5fdded4b121b50d001be40bb94dbca0fc6563ce958
+  sha1: sha256:19a1513783e92052cd0c422d51bbc6341b162381adcf29d00f86d3804d79b424
+  packages:
+  - broker-registration
+  - ca-certificates
+- name: smoke-tests
+  version: ad17998ea511b91d3419b62a4352eab234ccdac04dc5b888fd730e0be607a71e
+  fingerprint: ad17998ea511b91d3419b62a4352eab234ccdac04dc5b888fd730e0be607a71e
+  sha1: sha256:6b695c3d2ecbb8ec48e395c361dec262822f4e881aeef5cf1b79e30119808eb8
+  packages: []
+- name: verify-backends
+  version: 653804e2c712be691167393c65b0346760d17d5ec1214758ad1e23a6f18d20e5
+  fingerprint: 653804e2c712be691167393c65b0346760d17d5ec1214758ad1e23a6f18d20e5
+  sha1: sha256:db90edd70d5dbda5847b5665d0680bb1aa1773d72c892d35026894019f5aadac
+  packages:
+  - verify-backends
+packages:
+- name: azure-postgres-auth-proxy
+  version: aaf7c31906d7fbf34e094c2a9b7209bfb66aa9d8b1410a099d4ed284f1e3c5ea
+  fingerprint: aaf7c31906d7fbf34e094c2a9b7209bfb66aa9d8b1410a099d4ed284f1e3c5ea
+  sha1: sha256:e80abf9b884ab8b87902477588ff701daff19dcd3587b4013d3431e2eda43c45
+  dependencies:
+  - golang-1.25-linux
+- name: broker-registration
+  version: 4c11f860176569ab733c531758293838a256ecd1ea3bc4907a23728812c893b9
+  fingerprint: 4c11f860176569ab733c531758293838a256ecd1ea3bc4907a23728812c893b9
+  sha1: sha256:cc39a415b422e13a563b7a3afd18a6f9bba7989781878af35819a9604297a3a6
+  dependencies:
+  - golang-1.25-linux
+- name: ca-certificates
+  version: d0ed139c64aab6ce2a86fc1e854019a909ead28a40dfa87ca9b49c58f9cb3b20
+  fingerprint: d0ed139c64aab6ce2a86fc1e854019a909ead28a40dfa87ca9b49c58f9cb3b20
+  sha1: sha256:b32e9594a901c844bf536c036134cee4d455cce9b4739610276ad97305835954
+  dependencies: []
+- name: cf-volume-broker
+  version: c4fdcc0c6064354e3888703a37adf64886bc7bb20b6a21d7ff69cc84a0fc667c
+  fingerprint: c4fdcc0c6064354e3888703a37adf64886bc7bb20b6a21d7ff69cc84a0fc667c
+  sha1: sha256:db8a27f879f1de6ae7e60fecafa3e94775609cb1c24d1a38c48c05feb7f404ba
+  dependencies:
+  - golang-1.25-linux
+- name: cf-volume-driver
+  version: afbcb42e60efa63b2f010eee5edf4969fb908adbe15179790fae39bfa2537f3a
+  fingerprint: afbcb42e60efa63b2f010eee5edf4969fb908adbe15179790fae39bfa2537f3a
+  sha1: sha256:d06ca7af3f1f3dbb95ad289a94e7a7c2f1ac7ce8ace5e32ab6ff76a7a7309ed7
+  dependencies:
+  - golang-1.25-linux
+- name: golang-1.25-linux
+  version: d0ebe850814c70d6cf36bcf1421dc4c430fda8b6f53a2696678f158a6b74fb5c
+  fingerprint: d0ebe850814c70d6cf36bcf1421dc4c430fda8b6f53a2696678f158a6b74fb5c
+  sha1: sha256:a732f14a39e695f0af24b5a0e4657a4e6fd58b3438f97511348dc389bc5005b1
+  dependencies: []
+- name: juicefs
+  version: 8c1902abfbe9f04cee6026d73ace932356803a3782b36880efcaaea25fa355ea
+  fingerprint: 8c1902abfbe9f04cee6026d73ace932356803a3782b36880efcaaea25fa355ea
+  sha1: sha256:ffa395bcc12936f9a7c94dd4820bcd5869506d7e1d31034ac611d90a5db94113
+  dependencies:
+  - golang-1.25-linux
+- name: juicefs-acceptance-tests
+  version: b65c5a4072319d91c3abe2109733c30ea51d832248219c5db319bb8060a1c20b
+  fingerprint: b65c5a4072319d91c3abe2109733c30ea51d832248219c5db319bb8060a1c20b
+  sha1: sha256:f61311614a9453248235c5792295f32c54d40efefa5830e3dbc2d734e12da69f
+  dependencies:
+  - golang-1.25-linux
+- name: juicefs-launcher
+  version: f0b75e2a2af029bc022854da5fe32c20a65c6094c306c3ecd931983a6ac91426
+  fingerprint: f0b75e2a2af029bc022854da5fe32c20a65c6094c306c3ecd931983a6ac91426
+  sha1: sha256:12326ac9d7c1cbe6560b7dae5fd695032d8e73292a5ff9ec05288b37c776426e
+  dependencies:
+  - golang-1.25-linux
+- name: nginx_webdav
+  version: 32537a58de77ec4d9cf173c872c84872525e872d857974efb3b1f0c82e26ba51
+  fingerprint: 32537a58de77ec4d9cf173c872c84872525e872d857974efb3b1f0c82e26ba51
+  sha1: sha256:fa56065a723b1ce1a25a0196fed992e4046ac96cd5c548f377b382b5ef925781
+  dependencies: []
+- name: verify-backends
+  version: fe76af41fd74aa4ebeeaa16720d73f1dffc733367771acb7310e0b829db77938
+  fingerprint: fe76af41fd74aa4ebeeaa16720d73f1dffc733367771acb7310e0b829db77938
+  sha1: sha256:8cdfa61a89f66bd2efc502db360b8b42fd0333dd7e56faaec03dcc187751efe7
+  dependencies:
+  - golang-1.25-linux
+license:
+  version: ffa6a8d5154bcbf5fd82ee01f6840905d982f3222267dcff45223d6ef8388f4c
+  fingerprint: ffa6a8d5154bcbf5fd82ee01f6840905d982f3222267dcff45223d6ef8388f4c
+  sha1: sha256:cee419068184acae2614fc1924da3e9849b7475bd73a1fed39fd731bdaaa487f
+no_compression: false

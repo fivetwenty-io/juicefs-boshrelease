@@ -73,7 +73,7 @@ The cell's per-volume mounts run with `--no-bgjob`. They exist only while a boun
 
 ## Checking trash and reclaiming space
 
-Run these commands as root on the `juicefs-broker` VM. The launcher's `admin` mode reads the mount's rendered configuration, so it passes the metadata password, the object store credentials, and the CA trust to `juicefs` without putting them on the command line. For space reclamation it accepts only `status`, `config`, and `gc`, and it refuses anything that could change the filesystem. Its one other action, `rotate-keys`, is described in [Rotating the object store keys](object-store-key-rotation.md).
+Run these commands as root on the `juicefs-broker` VM. The launcher's `admin` mode reads the mount's rendered configuration, so it passes the metadata password, the object store credentials, and the CA trust to `juicefs` without putting them on the command line. For space reclamation it accepts only `status`, `config`, and `gc`. By default `gc` only reports what it finds. With `--delete` it removes leaked objects, and with `--compact` it merges small slices. The launcher refuses every other option that could change the filesystem. Its one other action, `rotate-keys`, is described in [Rotating the object store keys](object-store-key-rotation.md).
 
 ```sh
 bosh -d <deployment> ssh juicefs-broker/0

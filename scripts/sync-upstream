@@ -1,21 +1,50 @@
 #!/usr/bin/env bash
 # Rebases main onto upstream/main, re-mirrors the vendored blobs, runs
 # every suite, builds a dev release, and force-pushes main with a lease.
-# The script stops at the first failure.
+# The script stops at the first failure. scripts/test-go needs Linux, so
+# on any other system it runs in a container, which needs Docker.
 set -euo pipefail
 
 root=$(git rev-parse --show-toplevel)
 cd "$root"
 tarball=${DEV_TARBALL:-${TMPDIR:-/tmp}/juicefs-ocfp-dev.tgz}
 
+die() {
+  echo "sync-upstream: $*" >&2
+  exit 1
+}
+
+test_go() {
+  if [[ $(uname -s) == Linux ]]; then
+    scripts/test-go
+    return
+  fi
+  docker run --rm -v "$root:/release:ro" -w /release \
+    -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory \
+    -e GIT_CONFIG_VALUE_0='*' -e GOFLAGS=-buildvcs=false \
+    "${GO_TEST_IMAGE:-golang:1.27}" scripts/test-go
+}
+
+# Fail before anything changes when the run could not finish.
+if [[ $(uname -s) != Linux ]]; then
+  docker info >/dev/null 2>&1 || die 'scripts/test-go needs Linux or Docker'
+fi
+for remote in origin upstream cf-fork; do
+  git remote get-url "$remote" >/dev/null 2>&1 || die "remote $remote is missing"
+done
+git diff --quiet HEAD -- || die 'the working tree has uncommitted changes'
+
+git fetch origin
 git fetch upstream
 git fetch cf-fork
 git switch main
 git rebase upstream/main
 git submodule update --init --recursive
-scripts/mirror-upstream-blobs
 ruby tests/render_templates.rb
-scripts/test-go
+test_go
 bundle exec rspec
+(cd deployment/tests && go test -count=1 ./...)
+scripts/mirror-upstream-blobs
 bosh create-release --force --tarball "$tarball"
-git push --force-with-lease origin main
+# Refuse the push when origin/main holds a tip that main never contained.
+git push --force-with-lease --force-if-includes origin main

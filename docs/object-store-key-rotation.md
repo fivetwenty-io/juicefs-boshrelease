@@ -14,7 +14,7 @@ The running mounts on every VM, including the Diego cells, read the new keys fro
 
 ## The keys are on the command line for one command
 
-JuiceFS 1.4.2 has no other way to take new keys. They cannot come from a file, from standard input, or from the environment. While `juicefs config` runs, which is usually a second or two, the access key, secret key, and session token are visible in the process list of the VM, for example in `ps auxww` or `/proc/<pid>/cmdline`. We run it only on a VM that no one else shares. The launcher itself never prints the command or the keys, and it masks the access key that `juicefs config` prints when it reports the change.
+JuiceFS 1.4.2 has no other way to take new keys. They cannot come from a file, from standard input, or from the environment. While `juicefs config` runs, which is usually a second or two, the access key, secret key, and session token are visible in the process list of the VM, for example in `ps auxww` or `/proc/<pid>/cmdline`. The stemcell's audit log also records the command line, so the keys stay in that log, and in any copy that the VM forwards, after the command ends. We run it only on a VM that no one else shares. The launcher itself never prints the command or the keys, and it masks the access key that `juicefs config` prints when it reports the change.
 
 Every other launcher action passes the keys through the environment only.
 

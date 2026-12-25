@@ -1,6 +1,6 @@
 # juicefs-ocfp
 
-A BOSH release of [JuiceFS Community Edition](https://github.com/juicedata/juicefs), a POSIX file system that keeps file data in an object store and file metadata in a database. We build it on the history of [cloudfoundry/juicefs-release](https://github.com/cloudfoundry/juicefs-release), so everything that release ships is here, and a small stack of our own patches and jobs sits on top. Upstream's own `README.md`, `AGENTS.md`, and `deployment/` directory stay as they are, and this file and `docs/ocfp.md` describe what we add.
+A BOSH release of [JuiceFS Community Edition](https://github.com/juicedata/juicefs), a POSIX file system that keeps file data in an object store and file metadata in a database. We build it on the history of [cloudfoundry/juicefs-release](https://github.com/cloudfoundry/juicefs-release), so everything that release ships is here, and a small stack of our own patches and jobs sits on top. Upstream's own `README.md`, `AGENTS.md`, and `deployment/` directory still describe the jobs that come from upstream, with additions for our patches, and this file and `docs/ocfp.md` describe the jobs that we add.
 
 ## Overview
 

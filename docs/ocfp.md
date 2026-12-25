@@ -12,18 +12,18 @@ The stack has five layers, from the bottom up.
   Patches that we offered upstream, which live on the fork `fivetwenty-io/juicefs-release` as clean branches.
 
 - Proof-of-concept commits
-  Fixes that have no pull request branch yet.
+  These are fixes that have no pull request branch yet.
 
 - New upstream-able patches
-  The JuiceFS 1.4.2 bump, the launcher's format options, encryption at rest, the metadata backup interval, and `--no-agent` on format and config.
+  These are the JuiceFS 1.4.2 bump, the launcher's format options, encryption at rest, the metadata backup interval, and `--no-agent` on format and config.
 
 - OCFP-only changes to upstream files
-  The `all_squash` default of `2000:2000` on the volume driver, and the metrics address of the mount.
+  These are the `all_squash` default of `2000:2000` on the volume driver and the metrics address of the mount.
 
 - OCFP-only additions
-  The release rename, the blob mirror and sync scripts, our three jobs, our rspec harness, our sample manifests, and these documents.
+  These are the release rename, the blob mirror and sync scripts, our three jobs, our rspec harness, our sample manifests, and these documents.
 
-We leave upstream's `README.md`, `AGENTS.md`, and `deployment/` untouched, so that they never conflict when we rebase.
+Our patches also edit upstream's `README.md`, `AGENTS.md`, and `deployment/runtime-configs/README.md`, so a rebase can conflict in any of those three files. The rest of `deployment/` stays as upstream wrote it.
 
 ## How the Jobs Find the Volume
 
@@ -96,7 +96,7 @@ The post-start script polls `/minio/health/ready` and then signs a ListBuckets r
 
 The errand checks only what its properties turn on. The gateway check probes `/minio/health/ready` on every gateway address, and then it writes, reads, verifies, and deletes one object through the first address. The WebDAV check does the same with PUT, GET, and DELETE. The mount check writes and removes one file under `smoke_tests.mount.path`, which must exist on the VM that runs the errand.
 
-The errand computes AWS Signature Version 4 in bash with openssl and curl, and it feeds both the HMAC and the request headers to the tools on standard input, so neither the keys nor the signature appear on a command line.
+The errand computes AWS Signature Version 4 in bash with openssl and curl, and it feeds both the HMAC and the request headers to the tools on standard input, so neither the keys nor the signature ever appears on a command line.
 
 ## Testing
 
@@ -107,7 +107,7 @@ Four suites cover the release, and we run all of them before we push.
 | Upstream's template tests | `ruby tests/render_templates.rb` | Upstream's jobs |
 | Our job specs | `bundle exec rspec` | The gateway, WebDAV, and smoke-tests jobs, including their scripts run under bash with a fake curl and a fake juicefs |
 | The deployment tests | `(cd deployment/tests && go test -count=1 ./...)` | Upstream's manifests and ops files |
-| The Go tests | `scripts/test-go` | The launcher, the broker, the driver, and the other Go modules, and the script needs Linux |
+| The Go tests | `scripts/test-go` | The launcher, the broker, the driver, and the other Go modules. The script needs Linux. |
 
 Our rspec specs render each template with bosh-template, and they check that no secret reaches a command line. The lifecycle specs run the rendered scripts, with a `juicefs` stand-in that fails `status` until a chosen call, so they prove the wait for the volume. A spec cannot mount a file system, so a change to the mount needs a deploy on a real stemcell.
 
@@ -124,7 +124,7 @@ The build needs Go 1.25 and the Go module proxy, because `pre_packaging` runs `g
 
 ### Staying current with upstream
 
-`scripts/sync-upstream` fetches upstream and the fork, rebases `main` onto `upstream/main`, mirrors the blobs, runs the template tests, the Go tests, and our rspec specs, builds a dev release, and pushes `main` with `--force-with-lease`. It stops at the first failure.
+`scripts/sync-upstream` fetches upstream and the fork, rebases `main` onto `upstream/main`, runs all four test suites, mirrors the blobs, builds a dev release, and pushes `main` with `--force-with-lease`. On a system other than Linux, it runs the Go tests in a Docker container. It stops at the first failure.
 
 ### Final releases
 
